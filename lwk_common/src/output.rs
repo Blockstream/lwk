@@ -4,7 +4,7 @@ use elements::pset::{Output, PartiallySignedTransaction};
 use elements::secp256k1_zkp::{All, Secp256k1};
 use elements::{AssetId, Script};
 
-use elements::bitcoin::bip32::{DerivationPath, Fingerprint};
+use elements::bitcoin::bip32::{ChildNumber, DerivationPath, Fingerprint};
 use elements::bitcoin::PublicKey as BitcoinPublicKey;
 use elements::taproot::TapLeafHash;
 use elements_miniscript::elements::secp256k1_zkp::XOnlyPublicKey;
@@ -48,15 +48,14 @@ pub(crate) fn is_mine(
     for path in paths {
         // TODO should I check descriptor derivation path is compatible with given bip32_derivation?
         // TODO consider fingerprint if available
-        if path.is_empty() {
-            continue;
-        }
-        let wildcard_index = path[path.len() - 1];
+        let index = match path.as_ref().last() {
+            Some(ChildNumber::Normal { index }) => *index,
+            // Skip hints we cannot derive from, a bogus entry must not abort the search
+            _ => continue,
+        };
         for d in descriptor.descriptor.clone().into_single_descriptors()? {
             // TODO improve by checking only the descriptor ending with the given path
-            let mine = d
-                .at_derivation_index(wildcard_index.into())?
-                .script_pubkey();
+            let mine = d.at_derivation_index(index)?.script_pubkey();
             if &mine == script_pubkey {
                 return Ok((true, Some(path.clone())));
             }

@@ -375,15 +375,15 @@ impl TxBuilder {
                                   pset: &mut PartiallySignedTransaction|
          -> Result<(), Error> {
             let issuance = if let Some(issuance_tx) = request.issuance_tx {
-                extract_issuances(&issuance_tx)
+                extract_issuances(&issuance_tx, None)
                     .iter()
-                    .find(|i| i.asset == request.asset_to_reissue)
+                    .find(|i| i.asset() == request.asset_to_reissue)
                     .ok_or_else(|| Error::MissingIssuance)?
                     .clone()
             } else {
                 wollet.issuance(&request.asset_to_reissue)?
             };
-            let token = issuance.token;
+            let token = issuance.token();
 
             enum TokenInput<'a> {
                 InInputs(usize, AssetBlindingFactor),

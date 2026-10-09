@@ -1,9 +1,17 @@
 use crate::elements::{
-    confidential::Value, Address, AssetBlindingNonce, AssetId, OutPoint, Transaction,
+    confidential::Value,
+    opcodes::all::OP_RETURN,
+    script::Builder,
+    secp256k1_zkp::{self, Generator},
+    Address, AssetBlindingNonce, AssetId, OutPoint, Transaction,
 };
-use crate::model::IssuanceDetails;
+use crate::model::{IssuanceAmount, IssuanceDetails};
 use crate::Contract;
 use crate::Error;
+use crate::EC;
+use elements_miniscript::confidential::Key;
+use elements_miniscript::{ConfidentialDescriptor, DescriptorPublicKey};
+use lwk_common::derive_blinding_key;
 use std::collections::HashSet;
 
 #[derive(Debug)]
@@ -213,7 +221,10 @@ impl ReissuanceRequest {
     }
 }
 
-pub(crate) fn extract_issuances(tx: &Transaction) -> Vec<IssuanceDetails> {
+pub(crate) fn extract_issuances(
+    tx: &Transaction,
+    descriptor: Option<&ConfidentialDescriptor<DescriptorPublicKey>>,
+) -> Vec<IssuanceDetails> {
     let mut r = vec![];
     for (vin, txin) in tx.input.iter().enumerate() {
         if txin.has_issuance() {
@@ -223,16 +234,20 @@ pub(crate) fn extract_issuances(tx: &Transaction) -> Vec<IssuanceDetails> {
             let (asset, token) = txin.issuance_ids();
             let is_reissuance =
                 txin.asset_issuance.asset_blinding_nonce != AssetBlindingNonce::NEW_ISSUANCE;
-            // FIXME: attempt to unblind if blinded
-            let asset_amount = match txin.asset_issuance.amount {
-                Value::Explicit(a) => Some(a),
-                _ => None,
-            };
-            let token_amount = match txin.asset_issuance.inflation_keys {
-                Value::Explicit(a) => Some(a),
-                _ => None,
-            };
-            // FIXME: comment if the issuance is blinded
+            let asset_amount = issuance_amount(
+                txin.asset_issuance.amount,
+                txin.witness.amount_rangeproof.as_ref(),
+                asset,
+                txin.previous_output,
+                descriptor,
+            );
+            let token_amount = issuance_amount(
+                txin.asset_issuance.inflation_keys,
+                txin.witness.inflation_keys_rangeproof.as_ref(),
+                token,
+                txin.previous_output,
+                descriptor,
+            );
             r.push(IssuanceDetails {
                 txid: tx.txid(),
                 vin: vin as u32,
@@ -248,6 +263,43 @@ pub(crate) fn extract_issuances(tx: &Transaction) -> Vec<IssuanceDetails> {
     r
 }
 
+fn issuance_amount(
+    value: Value,
+    rangeproof: Option<&secp256k1_zkp::RangeProof>,
+    asset: AssetId,
+    prevout: OutPoint,
+    descriptor: Option<&ConfidentialDescriptor<DescriptorPublicKey>>,
+) -> IssuanceAmount {
+    let commitment = match value {
+        Value::Null => return IssuanceAmount::Null,
+        Value::Explicit(amount) => return IssuanceAmount::Explicit(amount),
+        Value::Confidential(c) => c,
+    };
+    let (Some(descriptor), Some(rangeproof)) = (descriptor, rangeproof) else {
+        return IssuanceAmount::Confidential(None);
+    };
+    // Only Elements Core blinds issuance amounts, with a SLIP77 compatible derivation,
+    // ELIP150/151 do not define issuance blinding
+    if !matches!(descriptor.key, Key::Slip77(_)) {
+        return IssuanceAmount::Confidential(None);
+    }
+    // Elements Core derives the key from `OP_RETURN <prevout txid> <prevout vout>` and uses it as nonce
+    // https://github.com/ElementsProject/elements/blob/elements-23.3.3/src/wallet/wallet.cpp#L3967-L3983
+    let script = Builder::new()
+        .push_opcode(OP_RETURN)
+        .push_slice(prevout.txid.as_byte_array())
+        .push_int(prevout.vout as i64)
+        .into_script();
+    let Some(blinding_key) = derive_blinding_key(descriptor, &script) else {
+        return IssuanceAmount::Confidential(None);
+    };
+    let generator = Generator::new_unblinded(&EC, asset.into_tag());
+    match rangeproof.rewind(&EC, commitment, blinding_key, &[], generator) {
+        Ok((opening, _)) => IssuanceAmount::Confidential(Some(opening.value)),
+        Err(_) => IssuanceAmount::Confidential(None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use elements::encode::Decodable;
@@ -260,7 +312,7 @@ mod tests {
             "../tests/data/62ea5d0aa7c9f4339b16a6d8e6ff4437ffb244de658222841c74d335324e4219"
         );
         let tx = Transaction::consensus_decode(&tx_bytes[..]).unwrap();
-        let issuances = extract_issuances(&tx);
+        let issuances = extract_issuances(&tx, None);
         assert_eq!(issuances.len(), 1);
         let issuance = &issuances[0];
         assert_eq!(
@@ -277,7 +329,19 @@ mod tests {
             "82cd33501102795d04a9eb093bcfd5434da9d993e40cef5ba7c5a8fa1750bf8f"
         );
         assert!(!issuance.is_reissuance);
-        assert_eq!(issuance.asset_amount, Some(1000000000));
-        assert_eq!(issuance.token_amount, Some(1));
+        assert!(!issuance.asset_is_confidential());
+        assert_eq!(issuance.asset_satoshi(), Some(1000000000));
+        assert!(!issuance.token_is_confidential());
+        assert_eq!(issuance.token_satoshi(), Some(1));
+
+        let mut tx = tx;
+        let commitment = tx.output.iter().find_map(|o| o.value.commitment()).unwrap();
+        tx.input[0].asset_issuance.amount = Value::Null;
+        tx.input[0].asset_issuance.inflation_keys = Value::Confidential(commitment);
+        let issuance = &extract_issuances(&tx, None)[0];
+        assert!(!issuance.asset_is_confidential());
+        assert_eq!(issuance.asset_satoshi(), None);
+        assert!(issuance.token_is_confidential());
+        assert_eq!(issuance.token_satoshi(), None);
     }
 }

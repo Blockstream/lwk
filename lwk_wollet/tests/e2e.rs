@@ -604,16 +604,16 @@ fn multiple_descriptors() {
         .issuances()
         .unwrap()
         .into_iter()
-        .find(|i| !i.is_reissuance)
+        .find(|i| !i.is_reissuance())
         .unwrap();
     assert!(wallet_nt
         .wollet
-        .transaction(&issuance.txid)
+        .transaction(&issuance.txid())
         .unwrap()
         .is_none());
     let issuance_tx = wallet_t
         .wollet
-        .transaction(&issuance.txid)
+        .transaction(&issuance.txid())
         .unwrap()
         .unwrap()
         .tx

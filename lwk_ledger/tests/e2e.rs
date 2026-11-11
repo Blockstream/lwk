@@ -1,7 +1,9 @@
 use elements_miniscript::elements::bitcoin::bip32::DerivationPath;
 use elements_miniscript::elements::pset::PartiallySignedTransaction;
 use elements_miniscript::elements::AddressParams;
-use lwk_containers::testcontainers::runners::{AsyncRunner, SyncRunner};
+#[cfg(feature = "asyncr")]
+use lwk_containers::testcontainers::runners::AsyncRunner;
+use lwk_containers::testcontainers::runners::SyncRunner;
 use lwk_containers::{LedgerEmulator, LEDGER_EMULATOR_PORT};
 use lwk_ledger::*;
 

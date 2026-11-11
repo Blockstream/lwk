@@ -2,8 +2,9 @@
 
 use crate::{
     protocol::{DebugSetMnemonicParams, UpdatePinserverParams},
-    Jade, Network,
+    Jade,
 };
+use lwk_common::Network;
 use lwk_containers::testcontainers::runners::SyncRunner;
 use lwk_containers::testcontainers::Container;
 use lwk_containers::{JadeEmulator, PinServer, EMULATOR_PORT, PIN_SERVER_PORT};

@@ -31,7 +31,7 @@ impl FullRequest {
         }
     }
 
-    pub fn serialize(&self) -> Result<Vec<u8>, crate::Error> {
+    pub fn serialize(&self) -> Result<Vec<u8>, Error> {
         let mut buf = Vec::new();
         serde_cbor::to_writer(&mut buf, self)?;
         log::debug!("\n--->\t{:#?}\n\t({} bytes)", self, buf.len());
@@ -106,7 +106,7 @@ impl std::fmt::Display for Request {
 
 impl Request {
     /// Discards the generated id, so the response cannot be correlated; use [`FullRequest::serialize`] instead.
-    pub fn serialize(self) -> Result<Vec<u8>, crate::Error> {
+    pub fn serialize(self) -> Result<Vec<u8>, Error> {
         FullRequest::new(self).serialize()
     }
 
@@ -241,9 +241,11 @@ pub struct Response<T> {
 }
 
 /// Reasonable, but unreachable upper-bound for `seqlen` value in a split reply.
+#[cfg(any(feature = "sync", feature = "asyncr"))]
 const MAX_FRAGMENTS: u64 = 512;
 
 /// Validate one fragment of a split reply.
+#[cfg(any(feature = "sync", feature = "asyncr"))]
 pub(crate) fn check_fragment(
     seqnum: Option<u64>,
     seqlen: Option<u64>,
@@ -422,7 +424,7 @@ pub struct GetMasterBlindingKeyParams {
 
 #[cfg(test)]
 mod test {
-    use crate::protocol::{check_fragment, select_url, DebugSetMnemonicParams, MAX_FRAGMENTS};
+    use crate::protocol::{select_url, DebugSetMnemonicParams};
 
     #[test]
     fn debug_set_mnemonic_redacts_secrets() {
@@ -469,7 +471,10 @@ mod test {
     }
 
     #[test]
+    #[cfg(any(feature = "sync", feature = "asyncr"))]
     fn check_fragment_validation() {
+        use crate::protocol::{check_fragment, MAX_FRAGMENTS};
+
         let mut total = None;
         assert_eq!(
             check_fragment(Some(1), Some(3), 1, &mut total).unwrap(),

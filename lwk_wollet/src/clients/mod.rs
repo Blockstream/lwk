@@ -40,7 +40,13 @@ pub(crate) mod http;
 #[cfg(any(feature = "esplora", feature = "electrum_oidc"))]
 pub(crate) mod oauth;
 
-#[cfg(feature = "registry")]
+#[cfg(all(
+    feature = "registry",
+    any(
+        feature = "esplora",
+        all(feature = "electrum", not(target_arch = "wasm32"))
+    )
+))]
 mod registry;
 
 #[cfg(feature = "esplora")]

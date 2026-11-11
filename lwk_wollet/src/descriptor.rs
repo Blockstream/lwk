@@ -738,6 +738,7 @@ impl WolletDescriptor {
         }
     }
 
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) fn derive_script_and_blinding_key(
         &self,
         ext_int: Chain,

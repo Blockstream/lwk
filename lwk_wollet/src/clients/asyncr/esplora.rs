@@ -1003,6 +1003,7 @@ impl EsploraClient {
         self.get_with_retry_inner(url, true).await
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     async fn get_with_retry_no_timeout(&self, url: &str) -> Result<Response, Error> {
         self.get_with_retry_inner(url, false).await
     }

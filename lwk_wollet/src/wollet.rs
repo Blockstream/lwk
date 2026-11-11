@@ -261,6 +261,7 @@ impl WolletBuilder {
 /// A coincise state of the wallet, in particular having only transactions ids instead of full
 /// transactions and missing other things not strictly needed for a scan.
 /// By using this instead of a borrow of the wallet we can release locks
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub struct WolletConciseState {
     wollet_status: u64,
     descriptor: WolletDescriptor,
@@ -273,6 +274,7 @@ pub struct WolletConciseState {
     utxo_only: bool,
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub trait WolletState {
     fn get_script_batch(&self, batch: u32, ext_int: Chain) -> Result<ScriptBatch, Error>;
     fn get_or_derive(

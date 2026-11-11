@@ -294,6 +294,11 @@ impl WaterfallsClient {
             .block_on(self.client.subscribe_reconnecting(descriptor))?;
         WaterfallsReconnectingSubscription::new(subscription)
     }
+
+    /// Clone the async client with an request counter reset to zero.
+    pub fn clone_async_client(&self) -> asyncr::WaterfallsClient {
+        self.client.clone_empty()
+    }
 }
 
 impl BlockchainBackend for WaterfallsClient {

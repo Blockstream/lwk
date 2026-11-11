@@ -39,7 +39,7 @@ impl BoltzSessionBuilder {
         network: &Network,
         esplora_client: &crate::EsploraClient,
     ) -> Result<BoltzSessionBuilder, crate::Error> {
-        let async_client = esplora_client.clone_async_client()?;
+        let async_client = esplora_client.clone_async_client();
         let boltz_client = lwk_boltz::clients::EsploraClient::from_client(
             std::sync::Arc::new(async_client),
             network.into(),

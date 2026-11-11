@@ -391,14 +391,14 @@ impl BoltzSession {
             }
             AnyClient::Esplora(client) => {
                 let boltz_client = lwk_boltz::clients::EsploraClient::from_client(
-                    Arc::new(client.clone_async_client()?),
+                    Arc::new(client.inner.lock()?.clone_async_client()),
                     network_value,
                 );
                 lwk_boltz::clients::AnyClient::Esplora(Arc::new(boltz_client))
             }
             AnyClient::Waterfalls(client) => {
                 let boltz_client = lwk_boltz::clients::WaterfallsClient::from_client(
-                    Arc::new(client.clone_async_client()?),
+                    Arc::new(client.inner.lock()?.clone_async_client()),
                     network_value,
                 );
                 lwk_boltz::clients::AnyClient::Waterfalls(Arc::new(boltz_client))

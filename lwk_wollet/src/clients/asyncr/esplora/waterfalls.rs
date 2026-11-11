@@ -323,6 +323,16 @@ impl WaterfallsClient {
     }
 }
 
+impl WaterfallsClient {
+    /// Clone this client with a fresh request counter.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn clone_empty(&self) -> Self {
+        Self {
+            inner: self.inner.clone_empty(),
+        }
+    }
+}
+
 impl WaterfallsClientBuilder {
     /// Consume the builder and build a new [`WaterfallsClient`].
     pub fn build(self) -> Result<WaterfallsClient, Error> {

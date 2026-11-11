@@ -93,6 +93,11 @@ impl EsploraClient {
             client: asyncr::EsploraClient::new(network, url),
         })
     }
+
+    /// Clone the async client with an request counter reset to zero.
+    pub fn clone_async_client(&self) -> asyncr::EsploraClient {
+        self.client.clone_empty()
+    }
 }
 
 /// "Waterfalls" methods

@@ -1,8 +1,11 @@
 use crate::test_wollet::*;
+use elements::bitcoin::bip32::{DerivationPath, Fingerprint};
+use elements::bitcoin::hashes::{hash160, Hash};
 use lwk_common::Signer;
 use lwk_signer::*;
 use lwk_test_util::*;
 use lwk_wollet::*;
+use std::collections::BTreeSet;
 use std::str::FromStr;
 
 #[test]
@@ -220,4 +223,75 @@ fn test_miniscript_and_threshold() {
     wallet.send(&mut pset);
     let balance_after = wallet.balance_btc();
     assert_eq!(balance_after, balance_before - satoshi - fee);
+}
+
+#[test]
+fn test_multipath_single_key() {
+    let env = TestEnvBuilder::from_env().with_electrum().build();
+    let view_key = generate_view_key();
+    let satoshi = 10_000;
+
+    let signer_a = generate_signer();
+    let xpub_a = signer_a
+        .keyorigin_xpub(lwk_common::Bip::Bip87, false)
+        .unwrap();
+    let fp_a = signer_a.fingerprint();
+
+    // Single key without origin
+    let wif = "cTJTN1hGHqucsgqmYVbhU3g4eU9g5HzE1sxuSY32M1xap1K4sYHF";
+    let sk = bitcoin::PrivateKey::from_wif(wif).unwrap().inner;
+    let pk = sk.public_key(&EC);
+    // Without origin miniscript hashes the key itself
+    let h = hash160::Hash::hash(&pk.serialize()).to_byte_array();
+    let fp_pk = Fingerprint::from([h[0], h[1], h[2], h[3]]);
+
+    // Single key with origin
+    let signer_b = generate_signer();
+    let fp_b = signer_b.fingerprint();
+
+    for origin in [None, Some("87h/1h/0h/0/1"), Some("87h/1h/0h/0h/1h")] {
+        let (key, fp_p) = match origin {
+            Some(path) => {
+                let der_path = DerivationPath::from_str(&format!("m/{path}")).unwrap();
+                let pk_b = signer_b.derive_xpub(&der_path).unwrap().public_key;
+                (format!("[{fp_b}/{path}]{pk_b}"), fp_b)
+            }
+            None => (pk.to_string(), fp_pk),
+        };
+
+        let desc = format!("ct({view_key},elwsh(multi(2,{key},{xpub_a}/<0;1>/*)))");
+        let client = test_client_electrum(&env.electrum_url());
+        let mut wallet = TestWollet::new(client, &desc);
+        let lbtc = wallet.policy_asset();
+
+        wallet.fund_btc(&env);
+        let balance_before = wallet.balance_btc();
+
+        let node_addr = env.elementsd_getnewaddress();
+        let mut pset = wallet
+            .tx_builder()
+            .add_lbtc_recipient(&node_addr, satoshi)
+            .unwrap()
+            .finish()
+            .unwrap();
+
+        let details = wallet.wollet.get_details(&pset).unwrap();
+        let fee = details.fees_in(&lbtc);
+        // Change is recognized
+        assert_eq!(details.balances()[&lbtc], -((satoshi + fee) as i64));
+        assert_eq!(details.fingerprints_missing(), BTreeSet::from([fp_a, fp_p]));
+
+        wallet.sign(&signer_a, &mut pset);
+        if origin.is_some() {
+            wallet.sign(&signer_b, &mut pset);
+        } else {
+            sign_with_seckey(sk, &mut pset).unwrap();
+        }
+        let details = wallet.wollet.get_details(&pset).unwrap();
+        assert_eq!(details.fingerprints_has(), BTreeSet::from([fp_a, fp_p]));
+
+        wallet.send(&mut pset);
+        // Change on the internal chain is found
+        assert_eq!(wallet.balance_btc(), balance_before - satoshi - fee);
+    }
 }

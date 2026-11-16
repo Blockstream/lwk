@@ -229,6 +229,10 @@ impl TryFrom<ConfidentialDescriptor<DescriptorPublicKey>> for WolletDescriptor {
 
             for (i, desc) in descriptors.iter().enumerate() {
                 let r = desc.for_each_key(|k| {
+                    // Single keys are the same in every chain
+                    if let DescriptorPublicKey::Single(_) = k {
+                        return true;
+                    }
                     if let Some(path) = k.full_derivation_path() {
                         if let Some(val) = path.into_iter().last() {
                             return val == &ChildNumber::from(i as u32);
@@ -311,11 +315,21 @@ impl TryFrom<&Descriptor<DescriptorPublicKey>> for Chain {
 
     fn try_from(value: &Descriptor<DescriptorPublicKey>) -> Result<Self, Self::Error> {
         let mut ext_int = None;
-        // TODO: error if multiple keys have different derivation path
+        // TODO: error if non-Single keys don't agree on chain
 
         let has_wildcard = value.has_wildcard();
 
+        // Take chain from first non-Single key; for multipath, WolletDescriptor::try_from ensures they agree
+        let mut chain_key = None;
         value.for_each_key(|k| {
+            let is_single = matches!(k, DescriptorPublicKey::Single(_));
+            if chain_key.is_none() || !is_single {
+                chain_key = Some(k);
+            }
+            is_single
+        });
+
+        if let Some(k) = chain_key {
             if let Some(path) = k.full_derivation_path() {
                 if has_wildcard {
                     ext_int = path.into_iter().last().cloned();
@@ -323,8 +337,7 @@ impl TryFrom<&Descriptor<DescriptorPublicKey>> for Chain {
                     ext_int = path.into_iter().nth_back(1).cloned();
                 }
             }
-            false
-        });
+        }
         match ext_int {
             None => Err(()),
             Some(ext_int) => Ok(ext_int.try_into()?),

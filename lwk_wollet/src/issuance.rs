@@ -1,4 +1,7 @@
-use crate::elements::{Address, AssetId, OutPoint, Transaction};
+use crate::elements::{
+    confidential::Value, Address, AssetBlindingNonce, AssetId, OutPoint, Transaction,
+};
+use crate::model::IssuanceDetails;
 use crate::Contract;
 use crate::Error;
 use std::collections::HashSet;
@@ -207,5 +210,74 @@ impl ReissuanceRequest {
     pub fn pin_input(mut self, input: OutPoint) -> Self {
         self.pinned_input = Some(input);
         self
+    }
+}
+
+pub(crate) fn extract_issuances(tx: &Transaction) -> Vec<IssuanceDetails> {
+    let mut r = vec![];
+    for (vin, txin) in tx.input.iter().enumerate() {
+        if txin.has_issuance() {
+            let contract_hash = txin.asset_issuance.asset_entropy.into_contract_hash();
+            let entropy = AssetId::generate_asset_entropy(txin.previous_output, contract_hash)
+                .to_byte_array();
+            let (asset, token) = txin.issuance_ids();
+            let is_reissuance =
+                txin.asset_issuance.asset_blinding_nonce != AssetBlindingNonce::NEW_ISSUANCE;
+            // FIXME: attempt to unblind if blinded
+            let asset_amount = match txin.asset_issuance.amount {
+                Value::Explicit(a) => Some(a),
+                _ => None,
+            };
+            let token_amount = match txin.asset_issuance.inflation_keys {
+                Value::Explicit(a) => Some(a),
+                _ => None,
+            };
+            // FIXME: comment if the issuance is blinded
+            r.push(IssuanceDetails {
+                txid: tx.txid(),
+                vin: vin as u32,
+                entropy,
+                asset,
+                token,
+                is_reissuance,
+                asset_amount,
+                token_amount,
+            });
+        }
+    }
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use elements::encode::Decodable;
+
+    use super::*;
+
+    #[test]
+    fn test_extract_issuances() {
+        let tx_bytes = include_bytes!(
+            "../tests/data/62ea5d0aa7c9f4339b16a6d8e6ff4437ffb244de658222841c74d335324e4219"
+        );
+        let tx = Transaction::consensus_decode(&tx_bytes[..]).unwrap();
+        let issuances = extract_issuances(&tx);
+        assert_eq!(issuances.len(), 1);
+        let issuance = &issuances[0];
+        assert_eq!(
+            issuance.txid.to_string(),
+            "62ea5d0aa7c9f4339b16a6d8e6ff4437ffb244de658222841c74d335324e4219"
+        );
+        assert_eq!(issuance.vin, 0);
+        assert_eq!(
+            issuance.asset.to_string(),
+            "71aba14535beded7753ba1f3a0ff3d47a166363fa06a27eb65559abc92b4bc09"
+        );
+        assert_eq!(
+            issuance.token.to_string(),
+            "82cd33501102795d04a9eb093bcfd5434da9d993e40cef5ba7c5a8fa1750bf8f"
+        );
+        assert!(!issuance.is_reissuance);
+        assert_eq!(issuance.asset_amount, Some(1000000000));
+        assert_eq!(issuance.token_amount, Some(1));
     }
 }

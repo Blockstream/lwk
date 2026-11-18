@@ -7,7 +7,8 @@ use std::{
 
 use super::TxBuilder;
 use super::{add_external_input, measure_weight};
-use super::{extract_issuances, needs_blinding, BuiltTx};
+use super::{needs_blinding, BuiltTx};
+use crate::issuance::extract_issuances;
 use crate::{
     issuance::{IssuanceRequest, Issuances, ReissuanceRequest},
     model::{ExternalUtxo, Recipient},

@@ -1,5 +1,9 @@
+use std::collections::BTreeSet;
 use std::str::FromStr;
 
+use elements::bitcoin::bip32::Fingerprint;
+use elements::bitcoin::hashes::{hash160, Hash};
+use elements::bitcoin::PrivateKey;
 use elements_miniscript::{
     bitcoin::bip32::DerivationPath, ConfidentialDescriptor, DescriptorPublicKey,
 };
@@ -8,9 +12,9 @@ use lwk_jade::{
     register_multisig::{GetRegisteredMultisigParams, JadeDescriptor, RegisterMultisigParams},
     TestJadeEmulator,
 };
-use lwk_signer::{AnySigner, SignerError};
-use lwk_test_util::{init_logging, TestEnv, TestEnvBuilder, TEST_MNEMONIC};
-use lwk_wollet::WolletDescriptor;
+use lwk_signer::{sign_with_seckey, AnySigner, SignerError};
+use lwk_test_util::{generate_view_key, init_logging, TestEnv, TestEnvBuilder, TEST_MNEMONIC};
+use lwk_wollet::{WolletDescriptor, EC};
 
 use crate::test_wollet::{generate_signer, multisig_desc, test_client_electrum, TestWollet};
 
@@ -480,6 +484,68 @@ fn emul_multi_multisig() {
     multi_multisig(&env, &jade_signer);
 }
 
+fn multipath_single_key(env: &TestEnv, jade_signer: &AnySigner) {
+    let fp_jade = jade_signer.fingerprint().unwrap();
+    let xpub_jade = jade_signer
+        .keyorigin_xpub(lwk_common::Bip::Bip87, false)
+        .unwrap();
+
+    // Single key without origin
+    let wif = "cTJTN1hGHqucsgqmYVbhU3g4eU9g5HzE1sxuSY32M1xap1K4sYHF";
+    let sk = PrivateKey::from_wif(wif).unwrap().inner;
+    let pk = sk.public_key(&EC);
+    // Without origin miniscript hashes the key itself
+    let h = hash160::Hash::hash(&pk.serialize()).to_byte_array();
+    let fp_pk = Fingerprint::from([h[0], h[1], h[2], h[3]]);
+
+    let view_key = generate_view_key();
+    let desc = format!("ct({view_key},elwsh(multi(2,{pk},{xpub_jade}/<0;1>/*)))");
+    let client = test_client_electrum(&env.electrum_url());
+    let mut wallet = TestWollet::new(client, &desc);
+    let lbtc = wallet.policy_asset();
+
+    wallet.fund_btc(env);
+    let balance_before = wallet.balance_btc();
+
+    let satoshi = 10_000;
+    let node_addr = env.elementsd_getnewaddress();
+    let mut pset = wallet
+        .tx_builder()
+        .add_lbtc_recipient(&node_addr, satoshi)
+        .unwrap()
+        .finish()
+        .unwrap();
+
+    let details = wallet.wollet.get_details(&pset).unwrap();
+    let fee = details.fees_in(&lbtc);
+    // Change is recognized
+    assert_eq!(details.balances()[&lbtc], -((satoshi + fee) as i64));
+    assert_eq!(
+        details.fingerprints_missing(),
+        BTreeSet::from([fp_jade, fp_pk])
+    );
+
+    wallet.sign(jade_signer, &mut pset);
+    sign_with_seckey(sk, &mut pset).unwrap();
+    let details = wallet.wollet.get_details(&pset).unwrap();
+    assert_eq!(details.fingerprints_has(), BTreeSet::from([fp_jade, fp_pk]));
+
+    wallet.send(&mut pset);
+    // Change on the internal chain is found
+    assert_eq!(wallet.balance_btc(), balance_before - satoshi - fee);
+}
+
+#[test]
+fn emul_multipath_single_key() {
+    init_logging();
+    let env = TestEnvBuilder::from_env().with_electrum().build();
+    let jade_init = jade_setup(TEST_MNEMONIC);
+    let id = jade_init.jade.identifier().unwrap();
+    let jade_signer = AnySigner::Jade(jade_init.jade, id);
+
+    multipath_single_key(&env, &jade_signer);
+}
+
 #[cfg(feature = "amp2")]
 #[test]
 fn emul_elip153_flow() {
@@ -591,6 +657,21 @@ mod serial {
         sign_explicit_jade_input(&env, &jade_signer);
         sign_explicit_jade_output(&env, &jade_signer);
         sign_mixed_jade_input(&env, &jade_signer);
+    }
+
+    #[test]
+    #[ignore = "requires hardware jade: initialized with localtest network, connected via usb/serial; confirm transaction on device screen"]
+    fn jade_multipath_single_key() {
+        init_logging();
+        let env = TestEnvBuilder::from_env().with_electrum().build();
+        let network = lwk_common::Network::default_regtest();
+        let ports = Jade::available_ports_with_jade();
+        let port_name = &ports.first().unwrap().port_name;
+        let jade = Jade::from_serial(network, port_name, None).unwrap();
+        let id = jade.identifier().unwrap();
+        let jade_signer = AnySigner::Jade(jade, id);
+
+        multipath_single_key(&env, &jade_signer);
     }
 }
 

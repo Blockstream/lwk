@@ -3117,7 +3117,9 @@ fn test_update_transaction() {
     let client = test_client_electrum(&env.electrum_url());
     let mut w = TestWollet::new(client, &desc_str);
 
-    w.fund_btc(&env);
+    let txid = w.fund_btc(&env);
+    env.elementsd_generate(1);
+    wait_for_tx_confirmation(&mut w.wollet, &mut w.client, &txid);
 
     let node_addr = env.elementsd_getnewaddress();
     let mut pset = w

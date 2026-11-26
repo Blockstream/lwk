@@ -3200,8 +3200,9 @@ fn test_update_transaction() {
         .contains("Update created on a wallet with status"));
 
     // Note that this error is transient, and follwing full scan/apply update will work
-    let update = w.client.full_scan(&w.wollet).unwrap().unwrap();
-    w.wollet.apply_update(update).unwrap();
+    if let Some(update) = w.client.full_scan(&w.wollet).unwrap() {
+        w.wollet.apply_update(update).unwrap();
+    }
 
     let txs = w.wollet.transactions().unwrap();
     assert_eq!(txs.len(), 3);

@@ -1169,6 +1169,31 @@ impl Wollet {
         Ok(())
     }
 
+    /// Blind a PSET as its last blinder, with the secrets of the inputs this wallet owns
+    ///
+    /// Use it to complete a PSET received from a counterparty, which may already hold outputs
+    /// blinded by others. The outputs whose blinder index is one of the wallet's inputs are
+    /// blinded, and the transaction is balanced with the scalars the previous blinders left in
+    /// the PSET. The other outputs are left as they are.
+    ///
+    /// The wallet must have scanned the coins it spends in the PSET.
+    pub fn blind_last(&self, pset: &mut PartiallySignedTransaction) -> Result<(), Error> {
+        let mut inp_txout_sec = HashMap::new();
+        for (idx, input) in pset.inputs().iter().enumerate() {
+            let outpoint = OutPoint::new(input.previous_txid, input.previous_output_index);
+            if let Some(unblinded) = self.cache.get_unblinded(&outpoint) {
+                inp_txout_sec.insert(idx, *unblinded);
+            }
+        }
+        if inp_txout_sec.is_empty() {
+            return Err(Error::Generic(
+                "the PSET spends no coin of this wallet".into(),
+            ));
+        }
+        pset.blind_last(&mut rand::thread_rng(), &EC, &inp_txout_sec)?;
+        Ok(())
+    }
+
     /// Get the signers' fingerprints involved in this descriptor
     pub fn signers(&self) -> Vec<Fingerprint> {
         let mut signers = vec![];

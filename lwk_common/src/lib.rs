@@ -29,10 +29,10 @@ mod qr;
 mod segwit;
 mod sighash;
 mod signer;
+mod spv;
 #[cfg(all(feature = "sqlite", not(target_arch = "wasm32")))]
 pub mod sqlite;
 mod store;
-mod tx_inclusion;
 
 pub use crate::address::{Address, AddressParseError};
 pub use crate::balance::{Balance, SignedBalance};
@@ -60,13 +60,13 @@ pub use crate::sighash::{SighashCtx, SighashError};
 #[cfg(feature = "amp0")]
 pub use crate::signer::amp0::{Amp0Signer, Amp0SignerData};
 pub use crate::signer::{ss_path, SSAccountType, Signer};
+pub use crate::spv::{verify_tx_inclusion, TxInclusionProof};
 #[cfg(all(feature = "sqlite", not(target_arch = "wasm32")))]
 pub use crate::sqlite::{SqliteStore, SqliteStoreError};
 pub use crate::store::{
     ArcDynStoreError, BoxError, DynStore, EncryptedStore, EncryptedStoreError, FakeStore,
     FileStore, MemoryStore, Store,
 };
-pub use crate::tx_inclusion::{verify_tx_inclusion, TxInclusionProof};
 pub use fee::*;
 pub use output::OutputDetails;
 

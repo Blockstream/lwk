@@ -231,6 +231,312 @@ async fn test_borrow_flow() {
 }
 
 #[tokio::test]
+async fn test_partial_repayment_flow() {
+    let env = TestEnvBuilder::from_env()
+        .with_electrum()
+        .with_esplora()
+        .build();
+    let mut client = electrum_client(&env);
+    let (indexer_client, _indexer_ctx) = launch_indexer(&env).await;
+    let network = env.elementsd_network();
+
+    // Create borrower
+    let borrower_signer = generate_signer();
+    let view_key = generate_view_key();
+    let desc = format!("ct({},elwpkh({}/*))", view_key, borrower_signer.xpub());
+    let borrower_wd = WolletDescriptor::from_str(&desc).unwrap();
+    let mut b_wollet = WolletBuilder::new(network, borrower_wd.clone())
+        .build()
+        .unwrap();
+
+    // Create lender
+    let lender_signer = generate_signer();
+    let view_key = generate_view_key();
+    let desc = format!("ct({},elwpkh({}/*))", view_key, lender_signer.xpub());
+    let lender_wd = WolletDescriptor::from_str(&desc).unwrap();
+    let mut l_wollet = WolletBuilder::new(network, lender_wd.clone())
+        .build()
+        .unwrap();
+
+    // Issue assets
+    let collateral = env.elementsd_issueasset(1_000_000);
+    let principal = env.elementsd_issueasset(1_000_000);
+    let protocol_fee_keeper_asset_id = PROTOCOL_FEE_KEEPER_ASSET_ID;
+
+    // Fund borrower with L-BTC and collateral asset
+    fund_wollet(&mut b_wollet, &mut client, &env, 500_000, Some(collateral));
+    fund_wollet(&mut b_wollet, &mut client, &env, 500_000, None);
+
+    // Fund lender with L-BTC and principal asset
+    fund_wollet(&mut l_wollet, &mut client, &env, 500_000, None);
+    fund_wollet(&mut l_wollet, &mut client, &env, 10_000, Some(principal));
+
+    let mut borrower_session = LendingSession::builder(network, borrower_wd.clone())
+        .set_indexer_url(indexer_client.base_url().into())
+        .set_electrum_client(client)
+        .build()
+        .unwrap();
+
+    let mut client = electrum_client(&env);
+
+    borrower_session.sync().unwrap();
+
+    // Prepare borrower factory
+    let prepared = borrower_session
+        .borrower_prepare(BorrowerAccountParams {})
+        .unwrap();
+    let mut pset = prepared.inner().clone();
+    borrower_signer.sign(&mut pset).unwrap();
+    let tx = borrower_session.finalize(&mut pset).unwrap();
+    let txid = client.broadcast(&tx).unwrap();
+    let transaction = client.get_transaction(txid).unwrap();
+    env.elementsd_generate(1);
+    borrower_session.sync().unwrap();
+
+    let spk = format!("{:x}", transaction.output[0].script_pubkey);
+    let factory = wait_factory(spk, &indexer_client).await;
+
+    // Create the offer: principal 10_000 at 20% interest = total debt 12_000, total protocol
+    // fee 200 (10% of the 2_000 interest).
+    let borrow_details = OfferDetails {
+        principal_asset_id: principal,
+        principal_amount: 10_000,
+        collateral_asset_id: collateral,
+        collateral_amount: 200_000,
+        loan_expiration_time: env.elementsd_height() as u32 + 60,
+        principal_interest_rate: 2_000,
+        protocol_fee_keeper_asset_id,
+    };
+
+    let create = borrower_session
+        .borrower_create_offer(borrow_details, factory)
+        .unwrap();
+    let mut pset = create.into_inner();
+    borrower_signer.sign(&mut pset).unwrap();
+    let tx = borrower_session.finalize(&mut pset).unwrap();
+    let creation_txid = client.broadcast(&tx).unwrap();
+    env.elementsd_generate(1);
+    borrower_session.sync().unwrap();
+
+    let item = wait_offer(OfferStatus::Pending, None, &indexer_client).await;
+
+    // Accept the offer as the lender
+    let mut lender_session = LendingSession::builder(network, lender_wd)
+        .set_indexer_url(indexer_client.base_url().into())
+        .set_electrum_client(electrum_client(&env))
+        .build()
+        .unwrap();
+    lender_session.sync().unwrap();
+
+    let accept = lender_session
+        .accept_offer(AcceptOfferDetails {
+            pending_offer_creation_txid: creation_txid,
+            protocol_fee_keeper_asset_id,
+        })
+        .unwrap();
+    let mut pset = accept.into_inner();
+    lender_signer.sign(&mut pset).unwrap();
+    let tx = lender_session.finalize(&mut pset).unwrap();
+    let acceptance_txid = client.broadcast(&tx).unwrap();
+    env.elementsd_generate(1);
+    borrower_session.sync().unwrap();
+    wait_offer(OfferStatus::Active, Some(item.id.clone()), &indexer_client).await;
+
+    // Claim the principal so the borrower can repay it
+    let claim = borrower_session
+        .claim_principal(ClaimPrincipalDetails {
+            acceptance_txid,
+            protocol_fee_keeper_asset_id,
+        })
+        .unwrap();
+    let mut pset = claim.into_inner();
+    borrower_signer.sign(&mut pset).unwrap();
+    let tx = borrower_session.finalize(&mut pset).unwrap();
+    client.broadcast(&tx).unwrap();
+    env.elementsd_generate(1);
+    borrower_session.sync().unwrap();
+
+    fund_wollet(&mut b_wollet, &mut client, &env, 100_000, Some(principal));
+    borrower_session.sync().unwrap();
+
+    // principal 10_000 + 20% interest = 12_000 total debt
+    const TOTAL_DEBT: u64 = 12_000;
+
+    assert!(
+        borrower_session
+            .fully_repay_loan(RepaymentDetails {
+                active_covenant_outpoint: lwk_wollet::elements::OutPoint {
+                    txid: acceptance_txid,
+                    vout: 0,
+                },
+                current_debt: TOTAL_DEBT + 1,
+                protocol_fee_keeper_asset_id,
+            })
+            .is_err(),
+        "fully_repay_loan must reject a debt above the offer total"
+    );
+
+    // Partial #1: below the total fee, so the offer is in the NoRepayments phase and this tx
+    // creates the lender and protocol fee vaults.
+    let partial = borrower_session
+        .partially_repay_loan(PartialRepaymentDetails {
+            active_covenant_outpoint: lwk_wollet::elements::OutPoint {
+                txid: acceptance_txid,
+                vout: 0,
+            },
+            current_debt: TOTAL_DEBT,
+            amount_to_repay: 500,
+            protocol_fee_keeper_asset_id,
+        })
+        .unwrap();
+    let mut pset = partial.into_inner();
+    borrower_signer.sign(&mut pset).unwrap();
+    let tx = borrower_session.finalize(&mut pset).unwrap();
+    let partial_1_txid = client.broadcast(&tx).unwrap();
+    env.elementsd_generate(1);
+    borrower_session.sync().unwrap();
+
+    // Partial #2: repays the remaining fee (500 + 1_500 = 2_000), so the protocol fee vault
+    // reaches its supply goal and finalizes. The offer moves to the RepayingPrincipal phase.
+    let partial = borrower_session
+        .partially_repay_loan(PartialRepaymentDetails {
+            active_covenant_outpoint: lwk_wollet::elements::OutPoint {
+                txid: partial_1_txid,
+                vout: 1,
+            },
+            current_debt: TOTAL_DEBT - 500,
+            amount_to_repay: 1_500,
+            protocol_fee_keeper_asset_id,
+        })
+        .unwrap();
+    let mut pset = partial.into_inner();
+    borrower_signer.sign(&mut pset).unwrap();
+    let tx = borrower_session.finalize(&mut pset).unwrap();
+    let partial_2_txid = client.broadcast(&tx).unwrap();
+    env.elementsd_generate(1);
+    borrower_session.sync().unwrap();
+
+    // Partial #3: principal phase, only the lender vault is supplied.
+    let partial = borrower_session
+        .partially_repay_loan(PartialRepaymentDetails {
+            active_covenant_outpoint: lwk_wollet::elements::OutPoint {
+                txid: partial_2_txid,
+                vout: 1,
+            },
+            current_debt: 10_000,
+            amount_to_repay: 6_000,
+            protocol_fee_keeper_asset_id,
+        })
+        .unwrap();
+    let mut pset = partial.into_inner();
+    borrower_signer.sign(&mut pset).unwrap();
+    let tx = borrower_session.finalize(&mut pset).unwrap();
+    let partial_3_txid = client.broadcast(&tx).unwrap();
+    env.elementsd_generate(1);
+    borrower_session.sync().unwrap();
+
+    let covenant_outpoint = lwk_wollet::elements::OutPoint {
+        txid: partial_3_txid,
+        vout: 1,
+    };
+
+    // Repaying the whole remaining debt through `partially_repay_loan` is rejected: that is a
+    // full repayment and must go through `fully_repay_loan`.
+    assert!(
+        borrower_session
+            .partially_repay_loan(PartialRepaymentDetails {
+                active_covenant_outpoint: covenant_outpoint,
+                current_debt: 4_000,
+                amount_to_repay: 4_000,
+                protocol_fee_keeper_asset_id,
+            })
+            .is_err(),
+        "repaying the full debt via partially_repay_loan must fail"
+    );
+
+    // Zero and above-debt amounts are rejected.
+    assert!(borrower_session
+        .partially_repay_loan(PartialRepaymentDetails {
+            active_covenant_outpoint: covenant_outpoint,
+            current_debt: 4_000,
+            amount_to_repay: 0,
+            protocol_fee_keeper_asset_id,
+        })
+        .is_err());
+    assert!(borrower_session
+        .partially_repay_loan(PartialRepaymentDetails {
+            active_covenant_outpoint: covenant_outpoint,
+            current_debt: 4_000,
+            amount_to_repay: 5_000,
+            protocol_fee_keeper_asset_id,
+        })
+        .is_err());
+
+    // A wrong `current_debt` does not match the on-chain covenant script and is rejected.
+    assert!(
+        borrower_session
+            .fully_repay_loan(RepaymentDetails {
+                active_covenant_outpoint: covenant_outpoint,
+                current_debt: 4_001,
+                protocol_fee_keeper_asset_id,
+            })
+            .is_err(),
+        "fully_repay_loan must reject a debt that does not match the covenant"
+    );
+
+    // Full repayment of the remaining debt
+    let repay = borrower_session
+        .fully_repay_loan(RepaymentDetails {
+            active_covenant_outpoint: covenant_outpoint,
+            current_debt: 4_000,
+            protocol_fee_keeper_asset_id,
+        })
+        .unwrap();
+    let mut pset = repay.into_inner();
+    borrower_signer.sign(&mut pset).unwrap();
+    let tx = borrower_session.finalize(&mut pset).unwrap();
+    let repayment_txid = client.broadcast(&tx).unwrap();
+    env.elementsd_generate(1);
+    borrower_session.sync().unwrap();
+
+    wait_offer(OfferStatus::Repaid, Some(item.id.clone()), &indexer_client).await;
+
+    // Lender claims the finalized vault
+    lender_session.sync().unwrap();
+    let claim_repayment = lender_session
+        .lender_final_claim(ClaimRepaymentDetails {
+            lending_creation_txid: creation_txid,
+            repayment_txid,
+            last_debt: 4_000,
+            protocol_fee_keeper_asset_id,
+        })
+        .unwrap();
+    let mut pset = claim_repayment.into_inner();
+    lender_signer.sign(&mut pset).unwrap();
+    let tx = lender_session.finalize(&mut pset).unwrap();
+    client.broadcast(&tx).unwrap();
+    env.elementsd_generate(1);
+    lender_session.sync().unwrap();
+
+    // The lender receives principal + interest - protocol fee regardless of how the repayment
+    // was split between partial and full transactions.
+    let balance = lender_session.wollet().balance().unwrap();
+    let principal_balance = balance.get(&principal).copied().unwrap_or(0);
+    assert_eq!(
+        principal_balance, 11_800,
+        "lender should receive principal + interest - protocol fee after a sequence of partial repayments"
+    );
+
+    // All the collateral locked at offer creation is returned to the borrower.
+    let balance = borrower_session.wollet().balance().unwrap();
+    let collateral_balance = balance.get(&collateral).copied().unwrap_or(0);
+    assert!(
+        collateral_balance >= 500_000,
+        "borrower should have all collateral back: got {collateral_balance}, expected at least 500000"
+    );
+}
+
+#[tokio::test]
 async fn test_cancel_offer() {
     let env = TestEnvBuilder::from_env()
         .with_electrum()

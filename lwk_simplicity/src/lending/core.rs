@@ -36,6 +36,16 @@ use crate::lending::{
     },
 };
 
+/// Reconstructed state of an active offer needed to build a repayment transaction.
+struct RepaymentState {
+    offer: LendingOffer,
+    offer_params: LendingOfferParameters,
+    active_covenant_utxo: UTXO,
+    lender_vault_utxo: Option<UTXO>,
+    protocol_fee_vault_utxo: Option<UTXO>,
+    collateral_remaining: u64,
+}
+
 pub struct LendingSession {
     network: Network,
     indexer_url: String,
@@ -1235,6 +1245,107 @@ impl LendingSession {
                     .txid,
             )?,
         ))
+    }
+
+    /// Reconstruct the active offer state needed to build a repayment, verifying the offer
+    /// parameters against the creation transaction and `current_debt` against the on-chain
+    /// covenant.
+    fn reconstruct_repayment_state(
+        &self,
+        active_covenant_outpoint: OutPoint,
+        current_debt: u64,
+        protocol_fee_keeper_asset_id: AssetId,
+    ) -> Result<RepaymentState, LendingError> {
+        let simplex_network = to_simplicity_network(self.network);
+
+        // Fetch the transaction containing the active covenant
+        let covenant_tx = self.get_transaction(&active_covenant_outpoint.txid)?;
+
+        let acceptance_tx = self.find_acceptance_tx(active_covenant_outpoint)?;
+        let creation_txid = acceptance_tx
+            .input
+            .first()
+            .ok_or_else(|| {
+                LendingError::InvalidOfferRepayment(
+                    "acceptance transaction has no inputs".to_string(),
+                )
+            })?
+            .previous_output
+            .txid;
+        let creation_tx = self.get_transaction(&creation_txid)?;
+        let (factory_auth_tx, factory_tx) = self.extract_auth_and_factory_tx(&creation_tx)?;
+        let verified = parse_and_verify_active_offer(
+            &covenant_tx,
+            active_covenant_outpoint.vout,
+            current_debt,
+            &creation_tx,
+            protocol_fee_keeper_asset_id,
+            simplex_network,
+            &factory_auth_tx,
+            &factory_tx,
+        )?;
+
+        let offer = verified.offer;
+        let offer_params = *offer.get_parameters();
+        let covenant_txid = active_covenant_outpoint.txid;
+
+        let active_covenant_utxo = UTXO {
+            outpoint: active_covenant_outpoint,
+            txout: verified.covenant_txout,
+            secrets: None,
+        };
+        let lender_vault_utxo = verified.lender_vault_txout.map(|txout| UTXO {
+            outpoint: OutPoint {
+                txid: covenant_txid,
+                vout: 2,
+            },
+            txout,
+            secrets: None,
+        });
+        let protocol_fee_vault_utxo = verified.protocol_fee_vault_txout.map(|txout| UTXO {
+            outpoint: OutPoint {
+                txid: covenant_txid,
+                vout: 3,
+            },
+            txout,
+            secrets: None,
+        });
+
+        Ok(RepaymentState {
+            offer,
+            offer_params,
+            active_covenant_utxo,
+            lender_vault_utxo,
+            protocol_fee_vault_utxo,
+            collateral_remaining: verified.collateral_remaining,
+        })
+    }
+
+    /// Walk back from the active covenant to the offer acceptance transaction.
+    fn find_acceptance_tx(&self, covenant_outpoint: OutPoint) -> Result<Transaction, LendingError> {
+        let mut outpoint = covenant_outpoint;
+        loop {
+            let tx = self.get_transaction(&outpoint.txid)?;
+            match outpoint.vout {
+                0 => return Ok(tx),
+                1 => {
+                    outpoint = tx
+                        .input
+                        .get(1)
+                        .ok_or_else(|| {
+                            LendingError::InvalidOfferRepayment(
+                                "partial repayment transaction has no covenant input".to_string(),
+                            )
+                        })?
+                        .previous_output;
+                }
+                vout => {
+                    return Err(LendingError::InvalidOfferRepayment(format!(
+                        "unexpected active covenant output index {vout}"
+                    )));
+                }
+            }
+        }
     }
 
     pub fn wollet(&self) -> &Wollet {

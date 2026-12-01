@@ -576,20 +576,22 @@ pub(crate) fn parse_and_verify_active_offer(
     covenant_tx: &Transaction,
     covenant_vout: u32,
     current_debt: u64,
+    acceptance_tx: &Transaction,
     creation_tx: &Transaction,
     protocol_fee_keeper_asset_id: AssetId,
     network: SimplicityNetwork,
     auth_tx: &Transaction,
     factory_tx: &Transaction,
 ) -> Result<VerifiedActiveOffer, LendingError> {
-    let pending_offer = parse_and_verify_lending_offer(
+    let accepted_offer = parse_and_verify_offer_acceptance(
+        acceptance_tx,
         creation_tx,
         protocol_fee_keeper_asset_id,
         network,
         auth_tx,
         factory_tx,
     )?;
-    let params = *pending_offer.get_parameters();
+    let params = *accepted_offer.get_parameters();
 
     let total_amount_to_repay = params.offer_parameters.get_total_amount_to_repay();
     if current_debt > total_amount_to_repay {
@@ -706,8 +708,13 @@ fn verify_active_vault_output(
     Ok(txout.clone())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_and_verify_offer_repayment(
     repayment_tx: &Transaction,
+    covenant_tx: &Transaction,
+    covenant_outpoint: OutPoint,
+    current_debt: u64,
+    amount_to_repay: u64,
     acceptance_tx: &Transaction,
     creation_tx: &Transaction,
     protocol_fee_keeper_asset_id: AssetId,
@@ -717,9 +724,16 @@ pub(crate) fn parse_and_verify_offer_repayment(
 ) -> Result<LendingOffer, LendingError> {
     const NFT_AMOUNT: u64 = 1;
 
-    let policy_asset = network.policy_asset();
+    if amount_to_repay == 0 || amount_to_repay > current_debt {
+        return Err(LendingError::InvalidOfferRepayment(format!(
+            "amount to repay must be within (0, {current_debt}], got {amount_to_repay}"
+        )));
+    }
 
-    let offer = parse_and_verify_offer_acceptance(
+    let state = parse_and_verify_active_offer(
+        covenant_tx,
+        covenant_outpoint.vout,
+        current_debt,
         acceptance_tx,
         creation_tx,
         protocol_fee_keeper_asset_id,
@@ -727,28 +741,46 @@ pub(crate) fn parse_and_verify_offer_repayment(
         auth_tx,
         factory_tx,
     )?;
-
+    let offer = state.offer;
     let params = *offer.get_parameters();
+
+    let policy_asset = network.policy_asset();
     let collateral_asset = params.collateral_asset_id;
-    let collateral_amount = params.offer_parameters.collateral_amount;
     let principal_asset = params.principal_asset_id;
     let borrower_nft = params.borrower_nft_asset_id;
 
-    let total_debt = params.offer_parameters.get_total_amount_to_repay();
-    let total_protocol_fee = params.offer_parameters.get_total_protocol_fee();
-    let lender_vault_amount = total_debt.checked_sub(total_protocol_fee).ok_or_else(|| {
-        LendingError::InvalidOfferRepayment(
-            "total protocol fee exceeds total repayment amount".to_string(),
-        )
-    })?;
-    let protocol_fee_vault_amount = total_protocol_fee;
+    let offer_parameters = params.offer_parameters;
+    let is_full = amount_to_repay == current_debt;
+    let debt_after = current_debt - amount_to_repay;
+    let phase = offer_parameters.get_repayment_phase(current_debt);
 
-    let active_offer_script = offer.get_script_pubkey();
-    let lender_vault = AssetAuthVault::new_finalized(params.get_lender_vault_parameters());
+    let (has_lender_vault_input, has_protocol_fee_vault_input, has_protocol_fee_vault_output) =
+        match phase {
+            OfferRepaymentPhase::NoRepayments => (false, false, true),
+            OfferRepaymentPhase::RepayingOfferFee => (true, true, true),
+            OfferRepaymentPhase::RepayingPrincipal => (true, false, false),
+            OfferRepaymentPhase::Repaid => {
+                return Err(LendingError::InvalidOfferRepayment(
+                    "offer is already fully repaid".to_string(),
+                ));
+            }
+        };
+
+    // Collateral unlocked by this repayment (partial) or returned in full
+    let collateral_amount = offer_parameters.collateral_amount;
+    let collateral_after =
+        collateral_amount - offer_parameters.get_already_unlocked_collateral(debt_after);
+
+    // Expected output covenants after the repayment.
+    let lender_vault = params.get_lender_vault(debt_after);
     let lender_vault_script = lender_vault.get_script_pubkey();
-    let protocol_fee_vault =
-        AssetAuthVault::new_finalized(params.get_protocol_fee_vault_parameters());
+    let lender_vault_amount = lender_vault.get_already_supplied_amount();
+
+    let protocol_fee_vault = params.get_protocol_fee_vault(debt_after);
     let protocol_fee_vault_script = protocol_fee_vault.get_script_pubkey();
+    let protocol_fee_vault_amount = protocol_fee_vault.get_already_supplied_amount();
+    let continuing_offer_script = LendingOffer::new_active(params, debt_after).get_script_pubkey();
+    let covenant_script = offer.get_script_pubkey();
 
     (|| -> Result<(), &str> {
         // Inputs
@@ -756,89 +788,246 @@ pub(crate) fn parse_and_verify_offer_repayment(
             Err("too few inputs")?
         };
 
-        // principal, fee funding
-        if repayment_tx.input.len() > 4 {
-            Err("too many inputs")?;
-        }
-
-        // Input 0: borrower NFT
-        // Burned in this transaction.
+        // Input 0: borrower NFT (burned on a full repayment, returned on a partial one)
         check_issuance(in0, None, None)?;
 
         // Input 1: active offer covenant
-        // Spent to fully repay the loan and unlock the collateral.
         check_issuance(in1, None, None)?;
-        let prev_out1 = get_prevout(acceptance_tx, in1.previous_output)?;
-        let (in1_asset, in1_value, in1_script) = parse_explicit(prev_out1)?;
-        if in1_asset != collateral_asset
-            || in1_value != collateral_amount
-            || in1_script != active_offer_script
-        {
-            Err("active covenant input invalid")?
+        if in1.previous_output != covenant_outpoint {
+            Err("active covenant input does not spend the verified covenant")?
         }
 
-        // Remaining inputs fund the principal and fee.
-        for input in repayment_tx.input.iter().skip(2) {
+        let mut covenant_input_end = 2;
+
+        // Input 2: lender vault (RepayingOfferFee/RepayingPrincipal phases)
+        if has_lender_vault_input {
+            let in2 = repayment_tx
+                .input
+                .get(covenant_input_end)
+                .ok_or("too few inputs")?;
+            check_issuance(in2, None, None)?;
+            let expected = OutPoint {
+                txid: covenant_outpoint.txid,
+                vout: 2,
+            };
+            if in2.previous_output != expected {
+                Err("lender vault input does not spend the verified vault")?
+            }
+            covenant_input_end += 1;
+        }
+
+        // Input 3: protocol fee vault (RepayingOfferFee phase)
+        if has_protocol_fee_vault_input {
+            let in3 = repayment_tx
+                .input
+                .get(covenant_input_end)
+                .ok_or("too few inputs")?;
+            check_issuance(in3, None, None)?;
+            let expected = OutPoint {
+                txid: covenant_outpoint.txid,
+                vout: 3,
+            };
+            if in3.previous_output != expected {
+                Err("protocol fee vault input does not spend the verified vault")?
+            }
+            covenant_input_end += 1;
+        }
+
+        // Remaining inputs fund the principal and the fee
+        for input in repayment_tx.input.iter().skip(covenant_input_end) {
             check_issuance(input, None, None)?;
         }
 
         // Outputs
-        let Some([ref out0, ref out1, ref out2, ref out3]) = repayment_tx.output.get(..4) else {
-            Err("too few outputs")?
-        };
+        // - full:    [nft burn, lender vault, protocol fee vault, collateral, change/fee]
+        // - partial: [nft, continuing covenant, lender vault, protocol fee vault, collateral, change/fee]
+        // The protocol fee vault output is absent in the RepayingPrincipal phase.
+        let forbidden_scripts = [
+            &covenant_script,
+            &continuing_offer_script,
+            &lender_vault_script,
+            &protocol_fee_vault_script,
+        ];
 
-        // principal change, fee, policy asset change
-        if repayment_tx.output.len() > 7 {
-            Err("too many outputs")?;
+        match (is_full, has_protocol_fee_vault_output) {
+            (true, true) => {
+                let Some([ref out0, ref out1, ref out2]) = repayment_tx.output.get(..3) else {
+                    Err("too few outputs")?
+                };
+
+                // collateral, principal change, fee, policy change
+                if repayment_tx.output.len() > 7 {
+                    Err("too many outputs")?;
+                }
+
+                // Output 0: borrower NFT burn
+                let (out0_asset, out0_value, out0_script) = parse_explicit(out0)?;
+                if out0_asset != borrower_nft
+                    || out0_value != NFT_AMOUNT
+                    || !out0_script.is_op_return()
+                {
+                    Err("borrower NFT burn output invalid")?
+                }
+
+                // Output 1: finalized lender vault
+                let (out1_asset, out1_value, out1_script) = parse_explicit(out1)?;
+                if out1_asset != principal_asset
+                    || out1_value != lender_vault_amount
+                    || out1_script != lender_vault_script
+                {
+                    Err("lender vault output mismatch")?
+                }
+
+                // Output 2: finalized protocol fee vault
+                let (out2_asset, out2_value, out2_script) = parse_explicit(out2)?;
+                if out2_asset != principal_asset
+                    || out2_value != protocol_fee_vault_amount
+                    || out2_script != protocol_fee_vault_script
+                {
+                    Err("protocol fee vault output mismatch")?
+                }
+
+                // collateral, fee, change
+                check_change_outputs(
+                    repayment_tx.output.iter().skip(3),
+                    &forbidden_scripts,
+                    &[principal_asset, policy_asset, collateral_asset],
+                )?;
+            }
+            (true, false) => {
+                let Some([ref out0, ref out1]) = repayment_tx.output.get(..2) else {
+                    Err("too few outputs")?
+                };
+
+                // collateral, principal change, fee, policy change
+                if repayment_tx.output.len() > 6 {
+                    Err("too many outputs")?;
+                }
+
+                // Output 0: borrower NFT burn
+                let (out0_asset, out0_value, out0_script) = parse_explicit(out0)?;
+                if out0_asset != borrower_nft
+                    || out0_value != NFT_AMOUNT
+                    || !out0_script.is_op_return()
+                {
+                    Err("borrower NFT burn output invalid")?
+                }
+
+                // Output 1: finalized lender vault
+                let (out1_asset, out1_value, out1_script) = parse_explicit(out1)?;
+                if out1_asset != principal_asset
+                    || out1_value != lender_vault_amount
+                    || out1_script != lender_vault_script
+                {
+                    Err("lender vault output mismatch")?
+                }
+
+                // collateral, fee, change
+                check_change_outputs(
+                    repayment_tx.output.iter().skip(2),
+                    &forbidden_scripts,
+                    &[principal_asset, policy_asset, collateral_asset],
+                )?;
+            }
+            (false, true) => {
+                let Some([ref out0, ref out1, ref out2, ref out3]) = repayment_tx.output.get(..4)
+                else {
+                    Err("too few outputs")?
+                };
+
+                // collateral, principal change, fee, policy change
+                if repayment_tx.output.len() > 8 {
+                    Err("too many outputs")?;
+                }
+
+                // Output 0: borrower NFT returned
+                let (out0_asset, out0_value, out0_script) = parse_explicit(out0)?;
+                if out0_asset != borrower_nft
+                    || out0_value != NFT_AMOUNT
+                    || out0_script.is_op_return()
+                {
+                    Err("borrower NFT output invalid")?
+                }
+
+                // Output 1: continuing covenant
+                let (out1_asset, out1_value, out1_script) = parse_explicit(out1)?;
+                if out1_asset != collateral_asset
+                    || out1_value != collateral_after
+                    || out1_script != continuing_offer_script
+                {
+                    Err("continuing covenant output mismatch")?
+                }
+
+                // Output 2: lender vault
+                let (out2_asset, out2_value, out2_script) = parse_explicit(out2)?;
+                if out2_asset != principal_asset
+                    || out2_value != lender_vault_amount
+                    || out2_script != lender_vault_script
+                {
+                    Err("lender vault output mismatch")?
+                }
+
+                // Output 3: protocol fee vault
+                let (out3_asset, out3_value, out3_script) = parse_explicit(out3)?;
+                if out3_asset != principal_asset
+                    || out3_value != protocol_fee_vault_amount
+                    || out3_script != protocol_fee_vault_script
+                {
+                    Err("protocol fee vault output mismatch")?
+                }
+
+                // collateral, fee, change
+                check_change_outputs(
+                    repayment_tx.output.iter().skip(4),
+                    &forbidden_scripts,
+                    &[principal_asset, policy_asset, collateral_asset],
+                )?;
+            }
+            (false, false) => {
+                let Some([ref out0, ref out1, ref out2]) = repayment_tx.output.get(..3) else {
+                    Err("too few outputs")?
+                };
+
+                // collateral, principal change, fee, policy change
+                if repayment_tx.output.len() > 7 {
+                    Err("too many outputs")?;
+                }
+
+                // Output 0: borrower NFT returned
+                let (out0_asset, out0_value, out0_script) = parse_explicit(out0)?;
+                if out0_asset != borrower_nft
+                    || out0_value != NFT_AMOUNT
+                    || out0_script.is_op_return()
+                {
+                    Err("borrower NFT output invalid")?
+                }
+
+                // Output 1: continuing covenant
+                let (out1_asset, out1_value, out1_script) = parse_explicit(out1)?;
+                if out1_asset != collateral_asset
+                    || out1_value != collateral_after
+                    || out1_script != continuing_offer_script
+                {
+                    Err("continuing covenant output mismatch")?
+                }
+
+                // Output 2: lender vault
+                let (out2_asset, out2_value, out2_script) = parse_explicit(out2)?;
+                if out2_asset != principal_asset
+                    || out2_value != lender_vault_amount
+                    || out2_script != lender_vault_script
+                {
+                    Err("lender vault output mismatch")?
+                }
+
+                // collateral, fee, change
+                check_change_outputs(
+                    repayment_tx.output.iter().skip(3),
+                    &forbidden_scripts,
+                    &[principal_asset, policy_asset, collateral_asset],
+                )?;
+            }
         }
-
-        // Output 0: borrower NFT burn
-        let (out0_asset, out0_value, out0_script) = parse_explicit(out0)?;
-        if !out0_script.is_op_return() || out0_asset != borrower_nft || out0_value != NFT_AMOUNT {
-            Err("borrower NFT burn output invalid")?
-        }
-
-        // Output 1: finalized lender vault
-        let (out1_asset, out1_value, out1_script) = parse_explicit(out1)?;
-        if out1_asset != principal_asset
-            || out1_value != lender_vault_amount
-            || out1_script != lender_vault_script
-        {
-            Err("lender vault output mismatch")?
-        }
-
-        // Output 2: finalized protocol fee vault
-        let (out2_asset, out2_value, out2_script) = parse_explicit(out2)?;
-        if out2_asset != principal_asset
-            || out2_value != protocol_fee_vault_amount
-            || out2_script != protocol_fee_vault_script
-        {
-            Err("protocol fee vault output mismatch")?
-        }
-
-        // Output 3: collateral returned to the borrower
-        let (out3_asset, out3_value, out3_script) = parse_explicit(out3)?;
-        if out3_asset != collateral_asset
-            || out3_value != collateral_amount
-            || out3_script.is_op_return()
-            || out3_script == active_offer_script
-            || out3_script == lender_vault_script
-            || out3_script == protocol_fee_vault_script
-        {
-            Err("collateral return output invalid")?
-        }
-
-        // Change and fee outputs could only hold principal or policy asset and must not
-        // replicate any of the protocol outputs.
-        check_change_outputs(
-            repayment_tx.output.iter().skip(4),
-            &[
-                &active_offer_script,
-                &lender_vault_script,
-                &protocol_fee_vault_script,
-            ],
-            &[principal_asset, policy_asset],
-        )?;
 
         Ok(())
     })()

@@ -1,7 +1,7 @@
 use lending_contracts::programs::{
     asset_auth_vault::AssetAuthVault,
     issuance_factory::{IssuanceFactory, IssuanceFactoryCreation, IssuanceFactoryParameters},
-    lending::LendingOffer,
+    lending::{LendingOffer, OfferRepaymentPhase},
     program::{MetadataProgram, SimplexProgram},
     script_auth::ScriptAuth,
 };
@@ -559,6 +559,151 @@ pub(crate) fn parse_and_verify_offer_acceptance(
     .map_err(|msg| LendingError::InvalidOfferAcceptance(msg.to_string()))?;
 
     Ok(active_offer)
+}
+
+/// Verified active offer reconstructed from its creation transaction.
+pub(crate) struct VerifiedActiveOffer {
+    pub offer: LendingOffer,
+    pub collateral_remaining: u64,
+    pub covenant_txout: TxOut,
+    pub lender_vault_txout: Option<TxOut>,
+    pub protocol_fee_vault_txout: Option<TxOut>,
+}
+
+/// Verify the active offer state needed to build a repayment.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn parse_and_verify_active_offer(
+    covenant_tx: &Transaction,
+    covenant_vout: u32,
+    current_debt: u64,
+    creation_tx: &Transaction,
+    protocol_fee_keeper_asset_id: AssetId,
+    network: SimplicityNetwork,
+    auth_tx: &Transaction,
+    factory_tx: &Transaction,
+) -> Result<VerifiedActiveOffer, LendingError> {
+    let pending_offer = parse_and_verify_lending_offer(
+        creation_tx,
+        protocol_fee_keeper_asset_id,
+        network,
+        auth_tx,
+        factory_tx,
+    )?;
+    let params = *pending_offer.get_parameters();
+
+    let total_amount_to_repay = params.offer_parameters.get_total_amount_to_repay();
+    if current_debt > total_amount_to_repay {
+        return Err(LendingError::InvalidOfferRepayment(format!(
+            "current debt {current_debt} exceeds the offer's total amount to repay {total_amount_to_repay}"
+        )));
+    }
+
+    let offer = LendingOffer::new_active(params, current_debt);
+    let phase = params.offer_parameters.get_repayment_phase(current_debt);
+
+    // The covenant is output 0 of the acceptance transaction and output 1 of the
+    // last repayment transaction after acceptance
+    let expected_covenant_vout = match phase {
+        OfferRepaymentPhase::NoRepayments => 0,
+        OfferRepaymentPhase::RepayingOfferFee | OfferRepaymentPhase::RepayingPrincipal => 1,
+        OfferRepaymentPhase::Repaid => {
+            return Err(LendingError::InvalidOfferRepayment(
+                "offer is already fully repaid".to_string(),
+            ));
+        }
+    };
+    if covenant_vout != expected_covenant_vout {
+        return Err(LendingError::InvalidOfferRepayment(format!(
+            "active covenant must be output {expected_covenant_vout}, got {covenant_vout}"
+        )));
+    }
+
+    let covenant_txout = covenant_tx
+        .output
+        .get(covenant_vout as usize)
+        .ok_or_else(|| {
+            LendingError::InvalidOfferRepayment(format!(
+                "covenant output {covenant_vout} not found in transaction"
+            ))
+        })?;
+
+    let (asset, collateral_remaining, script) = parse_explicit(covenant_txout)
+        .map_err(|msg| LendingError::InvalidOfferRepayment(msg.to_string()))?;
+
+    if script != offer.get_script_pubkey() {
+        return Err(LendingError::InvalidOfferRepayment(
+            "active covenant script does not match the reconstructed debt".to_string(),
+        ));
+    }
+
+    let expected_collateral = params.offer_parameters.collateral_amount
+        - params
+            .offer_parameters
+            .get_already_unlocked_collateral(current_debt);
+    if asset != params.collateral_asset_id || collateral_remaining != expected_collateral {
+        return Err(LendingError::InvalidOfferRepayment(
+            "active covenant collateral does not match the reconstructed debt".to_string(),
+        ));
+    }
+
+    // In the supply phases the current vaults are output 2/3 of the same transaction that holds
+    // the covenant
+    let (lender_vault_txout, protocol_fee_vault_txout) = match phase {
+        OfferRepaymentPhase::NoRepayments => (None, None),
+        OfferRepaymentPhase::RepayingOfferFee | OfferRepaymentPhase::RepayingPrincipal => {
+            let lender_vault_txout =
+                verify_active_vault_output(covenant_tx, 2, &params.get_lender_vault(current_debt))?;
+
+            let protocol_fee_vault_txout = if phase == OfferRepaymentPhase::RepayingOfferFee {
+                Some(verify_active_vault_output(
+                    covenant_tx,
+                    3,
+                    &params.get_protocol_fee_vault(current_debt),
+                )?)
+            } else {
+                None
+            };
+
+            (Some(lender_vault_txout), protocol_fee_vault_txout)
+        }
+        OfferRepaymentPhase::Repaid => unreachable!("handled above"),
+    };
+
+    Ok(VerifiedActiveOffer {
+        offer,
+        collateral_remaining,
+        covenant_txout: covenant_txout.clone(),
+        lender_vault_txout,
+        protocol_fee_vault_txout,
+    })
+}
+
+/// Verify that output `vout` of `tx` is the given active vault: same asset, same script (which
+/// commits to the vault parameters and `already_supplied`) and the matching amount.
+fn verify_active_vault_output(
+    tx: &Transaction,
+    vout: u32,
+    vault: &AssetAuthVault,
+) -> Result<TxOut, LendingError> {
+    let txout = tx.output.get(vout as usize).ok_or_else(|| {
+        LendingError::InvalidOfferRepayment(format!(
+            "vault output {vout} not found in covenant transaction"
+        ))
+    })?;
+
+    let (asset, amount, script) = parse_explicit(txout)
+        .map_err(|msg| LendingError::InvalidOfferRepayment(msg.to_string()))?;
+
+    if asset != vault.get_parameters().vault_asset_id
+        || amount != vault.get_already_supplied_amount()
+        || script != vault.get_script_pubkey()
+    {
+        return Err(LendingError::InvalidOfferRepayment(format!(
+            "vault output {vout} does not match the reconstructed active vault"
+        )));
+    }
+
+    Ok(txout.clone())
 }
 
 pub(crate) fn parse_and_verify_offer_repayment(

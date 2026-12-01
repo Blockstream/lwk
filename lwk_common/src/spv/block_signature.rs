@@ -21,6 +21,14 @@ pub fn verify_block_signature(header: &BlockHeader, signblockscript: &Script) ->
             if current.signblockscript() != Some(signblockscript) {
                 return false;
             }
+            // Explicitly check that the hash matches the witness script (elements-miniscript does not check the witness script hash in its covenant branch)
+            // https://github.com/ElementsProject/elements-miniscript/blob/180b2740fb633a8b53c2cf024f1c76662b2eb550/src/interpreter/inner.rs#L217-L220
+            let Some(witness_script) = signblock_witness.last() else {
+                return false;
+            };
+            if Script::from(witness_script.clone()).to_v0_p2wsh() != *signblockscript {
+                return false;
+            }
             (Script::new(), signblock_witness)
         }
         BlockExtData::Proof {

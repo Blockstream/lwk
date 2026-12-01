@@ -190,6 +190,7 @@ async fn test_borrow_flow() {
         .fully_repay_loan(RepaymentDetails {
             active_covenant_outpoint: covenant_outpoint,
             protocol_fee_keeper_asset_id,
+            current_debt: 12000,
         })
         .unwrap();
 
@@ -209,6 +210,7 @@ async fn test_borrow_flow() {
         .lender_final_claim(ClaimRepaymentDetails {
             lending_creation_txid: creation_txid,
             repayment_txid,
+            last_debt: 12000,
             protocol_fee_keeper_asset_id,
         })
         .unwrap();

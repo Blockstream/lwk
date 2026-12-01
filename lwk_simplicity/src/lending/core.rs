@@ -411,10 +411,142 @@ impl LendingSession {
         Ok(RepayOfferTransaction { pset })
     }
 
-    pub fn partially_repay_loan(&self, _details: RepaymentDetails) -> Result<(), LendingError> {
-        todo!()
-    }
+    /// Partially repay an active loan.
+    ///
+    /// Spends the active covenant UTXO together with the borrower's NFT and, depending on the
+    /// repayment phase, the existing lender/protocol-fee vaults.
+    ///
+    /// # Errors
+    /// Returns an error if the covenant does not match the reconstructed state or if the wallet
+    /// has no suitable NFT/principal/fee UTXOs.
+    pub fn partially_repay_loan(
+        &mut self,
+        details: PartialRepaymentDetails,
+    ) -> Result<PartialRepayOfferTransaction, LendingError> {
+        const FEE_ESTIMATE: u64 = 250;
+        const NFT_AMOUNT: u64 = 1;
 
+        let policy_asset = *self.network.policy_asset();
+
+        let current_debt = details.current_debt;
+
+        if details.amount_to_repay == 0 || details.amount_to_repay >= current_debt {
+            return Err(LendingError::InvalidOfferPartialRepayment(format!(
+                "amount to repay must be within (0, {current_debt}), got {}",
+                details.amount_to_repay
+            )));
+        }
+
+        let debt_after = current_debt - details.amount_to_repay;
+
+        let state = self.reconstruct_repayment_state(
+            details.active_covenant_outpoint,
+            current_debt,
+            details.protocol_fee_keeper_asset_id,
+        )?;
+        let offer_params = state.offer_params;
+
+        // Find borrower NFT and principal UTXOs via wollet
+        let borrower_nft_utxo =
+            self.get_explicit_utxo(offer_params.borrower_nft_asset_id, 1, &[])?;
+        let principal_utxo = self.get_utxo(
+            offer_params.principal_asset_id,
+            details.amount_to_repay,
+            &[borrower_nft_utxo.outpoint],
+        )?;
+        // Select a UTXO for a fee
+        let fee_funding_utxo = self.get_utxo(
+            policy_asset,
+            FEE_ESTIMATE,
+            &[borrower_nft_utxo.outpoint, principal_utxo.outpoint],
+        )?;
+
+        // Collateral to unlock uses the covenant's exact formula
+        let collateral_to_unlock = offer_params
+            .offer_parameters
+            .get_already_unlocked_collateral(debt_after)
+            .saturating_sub(
+                offer_params
+                    .offer_parameters
+                    .get_already_unlocked_collateral(current_debt),
+            );
+
+        // Build transaction
+        let mut ft = FinalTransaction::new();
+
+        // Input 0: borrower NFT
+        ft.add_input(
+            PartialInput::new(borrower_nft_utxo.clone()),
+            RequiredSignature::NativeEcdsa,
+        );
+
+        // Output 0: borrower NFT (returned on a partial repayment)
+        let (user_script, user_pk) = self.get_spk_bk(false)?;
+        ft.add_output(PartialOutput::new(
+            user_script.clone(),
+            NFT_AMOUNT,
+            offer_params.borrower_nft_asset_id,
+        ));
+
+        // - Input 1: active offer covenant
+        // - Output 1: continuing offer covenant with the reduced debt
+        // - Input 2: lender vault (RepayingOfferFee/RepayingPrincipal phases)
+        // - Output 2: lender vault
+        // - Input 3: protocol fee vault (RepayingOfferFee phase)
+        // - Output 3: protocol fee vault
+        let mut offer = state.offer;
+        offer.attach_partial_repayment(
+            &mut ft,
+            state.active_covenant_utxo,
+            state.lender_vault_utxo,
+            state.protocol_fee_vault_utxo,
+            details.amount_to_repay,
+        );
+
+        // Principal UTXO
+        ft.add_input(
+            PartialInput::new(principal_utxo.clone()),
+            RequiredSignature::NativeEcdsa,
+        );
+
+        // Fee funding UTXO
+        ft.add_input(
+            PartialInput::new(fee_funding_utxo.clone()),
+            RequiredSignature::NativeEcdsa,
+        );
+
+        // Output: unlocked collateral to the borrower.
+        if collateral_to_unlock > 0 {
+            ft.add_output(
+                PartialOutput::new(
+                    user_script,
+                    collateral_to_unlock,
+                    offer_params.collateral_asset_id,
+                )
+                .with_blinding_key(user_pk),
+            );
+        }
+
+        // Optional change output for principal_asset_id
+        if principal_utxo.amount() > details.amount_to_repay {
+            let (change_script, change_pk) = self.get_spk_bk(true)?;
+            ft.add_output(
+                PartialOutput::new(
+                    change_script,
+                    principal_utxo.amount() - details.amount_to_repay,
+                    offer_params.principal_asset_id,
+                )
+                .with_blinding_key(change_pk),
+            );
+        }
+
+        // Add fee
+        let _ = self.add_fee(&mut ft)?;
+
+        let pset = self.blind_and_finalize(&mut ft)?;
+
+        Ok(PartialRepayOfferTransaction { pset })
+    }
     /// Cancel a pending borrow offer.
     ///
     /// The borrower recovers their locked collateral and burns both the borrower and
@@ -1479,6 +1611,13 @@ pub struct RepaymentDetails {
     pub protocol_fee_keeper_asset_id: AssetId,
 }
 
+pub struct PartialRepaymentDetails {
+    pub active_covenant_outpoint: OutPoint,
+    pub current_debt: u64,
+    pub amount_to_repay: u64,
+    pub protocol_fee_keeper_asset_id: AssetId,
+}
+
 pub struct ClaimPrincipalDetails {
     pub acceptance_txid: Txid,
     pub protocol_fee_keeper_asset_id: AssetId,
@@ -1556,6 +1695,20 @@ pub struct RepayOfferTransaction {
 }
 
 impl RepayOfferTransaction {
+    pub fn inner(&self) -> &PartiallySignedTransaction {
+        &self.pset
+    }
+
+    pub fn into_inner(self) -> PartiallySignedTransaction {
+        self.pset
+    }
+}
+
+pub struct PartialRepayOfferTransaction {
+    pset: PartiallySignedTransaction,
+}
+
+impl PartialRepayOfferTransaction {
     pub fn inner(&self) -> &PartiallySignedTransaction {
         &self.pset
     }

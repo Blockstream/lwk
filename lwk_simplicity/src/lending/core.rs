@@ -778,21 +778,25 @@ impl LendingSession {
         let policy_asset = *self.network.policy_asset();
         let simplex_network = to_simplicity_network(self.network);
 
-        let creation_tx = self.get_transaction(&details.lending_creation_txid)?;
-        let (factory_auth_tx, factory_tx) = self.extract_auth_and_factory_tx(&creation_tx)?;
-
+        // Fetch the repayment and the transaction containing the active covenant it spends.
         let repayment_tx = self.get_transaction(&details.repayment_txid)?;
-
-        let acceptance_txid = repayment_tx
+        let covenant_outpoint = repayment_tx
             .input
             .get(1)
             .ok_or_else(|| LendingError::Generic("repayment tx has no covenant input".into()))?
-            .previous_output
-            .txid;
-        let acceptance_tx = self.get_transaction(&acceptance_txid)?;
+            .previous_output;
+        let covenant_tx = self.get_transaction(&covenant_outpoint.txid)?;
+        let acceptance_tx = self.find_acceptance_tx(covenant_outpoint)?;
 
+        // Verify the offer parameters and the repayment transaction input-by-input.
+        let creation_tx = self.get_transaction(&details.lending_creation_txid)?;
+        let (factory_auth_tx, factory_tx) = self.extract_auth_and_factory_tx(&creation_tx)?;
         let offer = parse_and_verify_offer_repayment(
             &repayment_tx,
+            &covenant_tx,
+            covenant_outpoint,
+            details.last_debt,
+            details.last_debt,
             &acceptance_tx,
             &creation_tx,
             details.protocol_fee_keeper_asset_id,
@@ -1261,6 +1265,7 @@ impl LendingSession {
             &covenant_tx,
             active_covenant_outpoint.vout,
             current_debt,
+            &acceptance_tx,
             &creation_tx,
             protocol_fee_keeper_asset_id,
             simplex_network,
@@ -1482,6 +1487,8 @@ pub struct ClaimPrincipalDetails {
 pub struct ClaimRepaymentDetails {
     pub lending_creation_txid: Txid,
     pub repayment_txid: Txid,
+    /// Debt before the (full) repayment that finalized the lender vault.
+    pub last_debt: u64,
     pub protocol_fee_keeper_asset_id: AssetId,
 }
 

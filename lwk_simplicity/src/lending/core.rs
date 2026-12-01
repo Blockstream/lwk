@@ -30,9 +30,9 @@ use crate::lending::{client::AnyClient, indexer::response::FactoryDetailsRespons
 use crate::lending::{
     error::LendingError,
     verification::{
-        parse_and_verify_issuance_factory, parse_and_verify_lending_offer,
-        parse_and_verify_offer_acceptance, parse_and_verify_offer_repayment,
-        verify_issuance_factory_utxos,
+        parse_and_verify_active_offer, parse_and_verify_issuance_factory,
+        parse_and_verify_lending_offer, parse_and_verify_offer_acceptance,
+        parse_and_verify_offer_repayment, verify_issuance_factory_utxos,
     },
 };
 
@@ -317,63 +317,24 @@ impl LendingSession {
         details: RepaymentDetails,
     ) -> Result<RepayOfferTransaction, LendingError> {
         const FEE_ESTIMATE: u64 = 250;
-        const ACTIVE_COVENANT_VOUT: u32 = 0;
-
-        if details.active_covenant_outpoint.vout != ACTIVE_COVENANT_VOUT {
-            return Err(LendingError::Generic(format!(
-                "active covenant outpoint must reference output {ACTIVE_COVENANT_VOUT}, got {}",
-                details.active_covenant_outpoint.vout
-            )));
-        }
 
         let policy_asset = *self.network.policy_asset();
-        let simplex_network = to_simplicity_network(self.network);
 
-        let acceptance_tx = self.get_transaction(&details.active_covenant_outpoint.txid)?;
+        let current_debt = details.current_debt;
 
-        // We should pass creation TXID instead of fetching it from the acceptance transaction
-        let creation_txid = acceptance_tx
-            .input
-            .first()
-            .ok_or_else(|| LendingError::Generic("acceptance tx has no inputs".into()))?
-            .previous_output
-            .txid;
-
-        let creation_tx = self.get_transaction(&creation_txid)?;
-        let (factory_auth_tx, factory_tx) = self.extract_auth_and_factory_tx(&creation_tx)?;
-
-        let mut offer = parse_and_verify_offer_acceptance(
-            &acceptance_tx,
-            &creation_tx,
+        let state = self.reconstruct_repayment_state(
+            details.active_covenant_outpoint,
+            current_debt,
             details.protocol_fee_keeper_asset_id,
-            simplex_network,
-            &factory_auth_tx,
-            &factory_tx,
         )?;
-
-        let offer_params = *offer.get_parameters();
-        let total_debt = offer_params.offer_parameters.get_total_amount_to_repay();
-
-        let covenant_txout = acceptance_tx
-            .output
-            .get(ACTIVE_COVENANT_VOUT as usize)
-            .ok_or_else(|| {
-                LendingError::Generic("covenant output not found in acceptance tx".into())
-            })?
-            .clone();
-
-        let active_covenant_utxo = UTXO {
-            outpoint: details.active_covenant_outpoint,
-            txout: covenant_txout.clone(),
-            secrets: None,
-        };
+        let offer_params = state.offer_params;
 
         let borrower_nft_utxo =
             self.get_explicit_utxo(offer_params.borrower_nft_asset_id, 1, &[])?;
 
         let principal_utxo = self.get_utxo(
             offer_params.principal_asset_id,
-            total_debt,
+            current_debt,
             &[borrower_nft_utxo.outpoint],
         )?;
 
@@ -385,42 +346,64 @@ impl LendingSession {
 
         let mut ft = FinalTransaction::new();
 
+        // Input 0: borrower NFT, burned by the covenant
         ft.add_input(
             PartialInput::new(borrower_nft_utxo.clone()),
             RequiredSignature::NativeEcdsa,
         );
 
-        offer.attach_full_repayment(&mut ft, active_covenant_utxo, None, None);
+        let mut offer = state.offer;
 
+        // - Input 1: active offer covenant
+        // - Output 0: borrower NFT burn
+        // - Output 1: lender vault
+        // - Output 2: protocol fee vault
+        // The lender and protocol fee vaults are attached as additional inputs in the
+        // RepayingOfferFee/RepayingPrincipal phases.
+        offer.attach_full_repayment(
+            &mut ft,
+            state.active_covenant_utxo,
+            state.lender_vault_utxo,
+            state.protocol_fee_vault_utxo,
+        );
+
+        // Principal UTXO
         ft.add_input(
             PartialInput::new(principal_utxo.clone()),
             RequiredSignature::NativeEcdsa,
         );
 
+        // Fee funding UTXO
         ft.add_input(
             PartialInput::new(fee_funding_utxo.clone()),
             RequiredSignature::NativeEcdsa,
         );
 
-        let (user_script, _) = self.get_spk_bk(false)?;
-        ft.add_output(PartialOutput::new(
-            user_script,
-            offer_params.offer_parameters.collateral_amount,
-            offer_params.collateral_asset_id,
-        ));
+        // Output: remaining collateral returned to the borrower
+        let (user_script, user_pk) = self.get_spk_bk(false)?;
+        ft.add_output(
+            PartialOutput::new(
+                user_script,
+                state.collateral_remaining,
+                offer_params.collateral_asset_id,
+            )
+            .with_blinding_key(user_pk),
+        );
 
-        if principal_utxo.amount() > total_debt {
+        // Optional change output for principal_asset_id
+        if principal_utxo.amount() > current_debt {
             let (change_script, change_pk) = self.get_spk_bk(true)?;
             ft.add_output(
                 PartialOutput::new(
                     change_script,
-                    principal_utxo.amount() - total_debt,
+                    principal_utxo.amount() - current_debt,
                     offer_params.principal_asset_id,
                 )
                 .with_blinding_key(change_pk),
             );
         }
 
+        // Add fee
         let _ = self.add_fee(&mut ft)?;
 
         let pset = self.blind_and_finalize(&mut ft)?;
@@ -1487,6 +1470,7 @@ pub struct LiquidateOfferDetails {
 
 pub struct RepaymentDetails {
     pub active_covenant_outpoint: OutPoint,
+    pub current_debt: u64,
     pub protocol_fee_keeper_asset_id: AssetId,
 }
 

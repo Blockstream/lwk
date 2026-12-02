@@ -244,10 +244,18 @@ impl Registry {
     }
 
     /// Post a contract to the registry
+    ///
+    /// Depending on version, contract are posted to the appropriate endpoint.
     pub async fn post(&self, data: &RegistryPost) -> Result<(), Error> {
+        let url = match data.contract.version() {
+            0 => self.base_url.to_string(),
+            2 => format!("{}/v2/assets", self.base_url),
+            _ => return Err(Error::InvalidVersion),
+        };
+
         let response = self
             .client
-            .post(&self.base_url)
+            .post(url)
             .json(&data)
             .timeout(TIMEOUT)
             .send()
@@ -329,6 +337,8 @@ pub mod blocking {
         }
 
         /// Post a contract to the registry
+        ///
+        /// Depending on version, contract are posted to the appropriate endpoint.
         pub fn post(&self, data: &RegistryPost) -> Result<(), Error> {
             self.rt.block_on(self.inner.post(data))
         }

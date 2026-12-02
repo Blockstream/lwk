@@ -3117,7 +3117,9 @@ fn test_update_transaction() {
     let client = test_client_electrum(&env.electrum_url());
     let mut w = TestWollet::new(client, &desc_str);
 
-    w.fund_btc(&env);
+    let txid = w.fund_btc(&env);
+    env.elementsd_generate(1);
+    wait_for_tx_confirmation(&mut w.wollet, &mut w.client, &txid);
 
     let node_addr = env.elementsd_getnewaddress();
     let mut pset = w
@@ -3198,8 +3200,9 @@ fn test_update_transaction() {
         .contains("Update created on a wallet with status"));
 
     // Note that this error is transient, and follwing full scan/apply update will work
-    let update = w.client.full_scan(&w.wollet).unwrap().unwrap();
-    w.wollet.apply_update(update).unwrap();
+    if let Some(update) = w.client.full_scan(&w.wollet).unwrap() {
+        w.wollet.apply_update(update).unwrap();
+    }
 
     let txs = w.wollet.transactions().unwrap();
     assert_eq!(txs.len(), 3);

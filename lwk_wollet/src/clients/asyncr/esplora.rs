@@ -493,29 +493,32 @@ impl EsploraClient {
         let last_unused_changed = cache_last_unused_external != last_unused.external
             || cache_last_unused_internal != last_unused.internal;
 
+        let txid_height_new: Vec<_> = txid_height
+            .iter()
+            .filter(|(k, v)| match cache.tx_height(k) {
+                Some(e) => e != *v,
+                None => true,
+            })
+            .map(|(k, v)| (*k, *v))
+            .collect();
+        let txid_height_delete: Vec<_> = cache
+            .heights()
+            .keys()
+            .filter(|k| !txid_height.contains_key(*k))
+            .cloned()
+            .collect();
+
         let changed = !new_txs.txs.is_empty()
+            || !txid_height_new.is_empty()
+            || !txid_height_delete.is_empty()
             || last_unused_changed
             || !scripts.is_empty()
             || !timestamps.is_empty()
             || cache.tip != (tip.height, tip.block_hash());
 
         if changed {
-            log::debug!("something changed: !new_txs.txs.is_empty():{} last_unused_changed:{} !scripts.is_empty():{} !timestamps.is_empty():{}", !new_txs.txs.is_empty(), last_unused_changed, !scripts.is_empty(), !timestamps.is_empty() );
+            log::debug!("something changed: !new_txs.txs.is_empty():{} !txid_height_new.is_empty():{} !txid_height_delete.is_empty():{} last_unused_changed:{} !scripts.is_empty():{} !timestamps.is_empty():{}", !new_txs.txs.is_empty(), !txid_height_new.is_empty(), !txid_height_delete.is_empty(), last_unused_changed, !scripts.is_empty(), !timestamps.is_empty() );
 
-            let txid_height_new: Vec<_> = txid_height
-                .iter()
-                .filter(|(k, v)| match cache.tx_height(k) {
-                    Some(e) => e != *v,
-                    None => true,
-                })
-                .map(|(k, v)| (*k, *v))
-                .collect();
-            let txid_height_delete: Vec<_> = cache
-                .heights()
-                .keys()
-                .filter(|k| !txid_height.contains_key(*k))
-                .cloned()
-                .collect();
             let wollet_status = wollet.status();
 
             let scripts_with_blinding_pubkey: Vec<(_, _, _, _)> = scripts

@@ -177,8 +177,19 @@ impl Issuance {
     }
 
     /// Return true if the issuance or reissuance is confidential
+    #[deprecated(note = "use asset_is_confidential() or token_is_confidential() instead")]
     pub fn is_confidential(&self) -> bool {
-        self.inner.amount.is_confidential() || self.inner.inflation_keys.is_confidential()
+        self.asset_is_confidential() || self.token_is_confidential()
+    }
+
+    /// Return true if the asset amount is confidential
+    pub fn asset_is_confidential(&self) -> bool {
+        self.inner.amount.is_confidential()
+    }
+
+    /// Return true if the reissuance token amount is confidential
+    pub fn token_is_confidential(&self) -> bool {
+        self.inner.inflation_keys.is_confidential()
     }
 
     /// Return the amount of the asset in satoshis

@@ -27,6 +27,8 @@ pub use core::LendingSessionBuilder;
 pub use core::LiquidateOfferDetails;
 pub use core::LiquidateOfferTransaction;
 pub use core::OfferDetails;
+pub use core::PartialRepayOfferTransaction;
+pub use core::PartialRepaymentDetails;
 pub use core::RepayOfferTransaction;
 pub use core::RepaymentDetails;
 pub use error::LendingError;

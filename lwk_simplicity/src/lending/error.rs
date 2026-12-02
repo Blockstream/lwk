@@ -40,6 +40,9 @@ pub enum LendingError {
     #[error("Invalid offer repayment: {0}")]
     InvalidOfferRepayment(String),
 
+    #[error("Invalid offer partial repayment: {0}")]
+    InvalidOfferPartialRepayment(String),
+
     #[error("Blinding error: {0}")]
     BlindingError(#[from] lwk_wollet::elements::pset::PsetBlindError),
 

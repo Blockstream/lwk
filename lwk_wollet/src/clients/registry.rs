@@ -1,5 +1,6 @@
 use elements::{Transaction, Txid};
 
+#[cfg(feature = "esplora")]
 use super::asyncr;
 #[cfg(not(target_arch = "wasm32"))]
 use super::{blocking, blocking::BlockchainBackend};
@@ -7,6 +8,7 @@ use crate::RegistryError;
 
 #[cfg(not(target_arch = "wasm32"))]
 use lwk_registry::TxFetcher;
+#[cfg(feature = "esplora")]
 use lwk_registry::TxFetcherAsync;
 
 #[cfg(feature = "esplora")]

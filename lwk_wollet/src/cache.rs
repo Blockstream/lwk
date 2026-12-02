@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub const BATCH_SIZE: u32 = 20;
 pub type Height = u32;
 pub type Timestamp = u32;
@@ -124,6 +125,7 @@ impl std::hash::Hash for Cache {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Default, Debug)]
 pub struct ScriptBatch {
     pub cached: bool,
@@ -139,6 +141,7 @@ impl Cache {
         }
     }
 
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub fn get_script_batch(
         &self,
         batch: u32,
@@ -182,6 +185,7 @@ impl Cache {
         Ok(result)
     }
 
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub fn get_or_derive(
         &self,
         ext_int: Chain,

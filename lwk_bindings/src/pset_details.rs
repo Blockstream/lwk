@@ -224,8 +224,20 @@ impl Issuance {
     }
 
     /// Return true if the issuance or reissuance is confidential
+    ///
+    /// Deprecated: use `asset_is_confidential()` or `token_is_confidential()` instead.
     pub fn is_confidential(&self) -> bool {
-        self.inner.is_confidential()
+        self.inner.asset_is_confidential() || self.inner.token_is_confidential()
+    }
+
+    /// Return true if the asset amount is confidential
+    pub fn asset_is_confidential(&self) -> bool {
+        self.inner.asset_is_confidential()
+    }
+
+    /// Return true if the reissuance token amount is confidential
+    pub fn token_is_confidential(&self) -> bool {
+        self.inner.token_is_confidential()
     }
 
     /// Return the amount of the asset in satoshis
@@ -390,7 +402,8 @@ mod tests {
         assert!(!issuances[0].is_issuance());
         assert!(!issuances[0].is_reissuance());
         assert!(issuances[0].is_null());
-        assert!(!issuances[0].is_confidential());
+        assert!(!issuances[0].asset_is_confidential());
+        assert!(!issuances[0].token_is_confidential());
 
         let recipients = details.balance().recipients();
         assert_eq!(recipients.len(), 1);

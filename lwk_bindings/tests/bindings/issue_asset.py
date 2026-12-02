@@ -64,7 +64,8 @@ assert derive_token_id(txin, contract) == token_id
 issuance = unsigned_pset.inputs()[0].issuance()
 assert issuance.asset() == asset_id
 assert issuance.token() == token_id
-assert not issuance.is_confidential()
+assert not issuance.asset_is_confidential()
+assert not issuance.token_is_confidential()
 assert not issuance.is_null()
 assert issuance.is_issuance()
 assert not issuance.is_reissuance()
@@ -92,7 +93,8 @@ txid = client.broadcast(tx)
 reissuance = next(e.issuance() for e in unsigned_pset.inputs() if e.issuance())
 assert reissuance.asset() == asset_id
 assert reissuance.token() == token_id
-assert not reissuance.is_confidential()
+assert not reissuance.asset_is_confidential()
+assert not reissuance.token_is_confidential()
 assert not reissuance.is_null()
 assert not reissuance.is_issuance()
 assert reissuance.is_reissuance()

@@ -152,7 +152,7 @@ func main() {
 	if *issuance.Token() != *tokenId {
 		panic("issuance token mismatch")
 	}
-	if issuance.IsConfidential() {
+	if issuance.AssetIsConfidential() || issuance.TokenIsConfidential() {
 		panic("expected not confidential")
 	}
 	if issuance.IsNull() {
@@ -232,7 +232,7 @@ func main() {
 	if *reissuance.Token() != *tokenId {
 		panic("reissuance token mismatch")
 	}
-	if reissuance.IsConfidential() {
+	if reissuance.AssetIsConfidential() || reissuance.TokenIsConfidential() {
 		panic("expected not confidential")
 	}
 	if reissuance.IsNull() {

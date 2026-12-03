@@ -29,6 +29,15 @@ fn complete(
     txid
 }
 
+fn balance(wollet: &Wollet, asset_id: AssetId) -> u64 {
+    wollet
+        .balance()
+        .unwrap()
+        .get(&asset_id)
+        .copied()
+        .unwrap_or(0)
+}
+
 struct LendingSessionTest {
     env: TestEnv,
     client: ElectrumClient,
@@ -155,6 +164,14 @@ impl LendingSessionTest {
             &mut self.lender_session,
         )
     }
+
+    fn borrower_balance(&self, asset_id: AssetId) -> u64 {
+        balance(self.borrower_session.wollet(), asset_id)
+    }
+
+    fn lender_balance(&self, asset_id: AssetId) -> u64 {
+        balance(self.lender_session.wollet(), asset_id)
+    }
 }
 
 #[tokio::test]
@@ -247,9 +264,7 @@ async fn test_borrow_flow() {
     setup.complete_borrower(claim.into_inner());
 
     // Check if principal present in the wallet
-    let balance = setup.borrower_session.wollet().balance().unwrap();
-    let principal_balance = balance.get(&principal).copied().unwrap_or(0);
-    assert!(principal_balance >= 10000);
+    assert!(setup.borrower_balance(principal) >= 10000);
 
     // Fund borrower with principal asset for repayment
     fund_wollet(
@@ -304,10 +319,8 @@ async fn test_borrow_flow() {
 
     setup.complete_lender(claim_repayment.into_inner());
 
-    let balance = setup.lender_session.wollet().balance().unwrap();
-    let principal_balance = balance.get(&principal).copied().unwrap_or(0);
     // starting principal amount + 20% interest rate - 10% from interest for protocol keeper
-    assert_eq!(principal_balance, 11800);
+    assert_eq!(setup.lender_balance(principal), 11800);
 }
 
 #[tokio::test]
@@ -521,14 +534,10 @@ async fn test_partial_repayment_flow() {
 
     // The lender receives principal + interest - protocol fee regardless of how the repayment
     // was split between partial and full transactions.
-    let balance = setup.lender_session.wollet().balance().unwrap();
-    let principal_balance = balance.get(&principal).copied().unwrap_or(0);
-    assert_eq!(principal_balance, 11_800);
+    assert_eq!(setup.lender_balance(principal), 11_800);
 
     // All the collateral locked at offer creation is returned to the borrower.
-    let balance = setup.borrower_session.wollet().balance().unwrap();
-    let collateral_balance = balance.get(&collateral).copied().unwrap_or(0);
-    assert!(collateral_balance >= 500_000);
+    assert!(setup.borrower_balance(collateral) >= 500_000);
 }
 
 #[tokio::test]
@@ -577,9 +586,7 @@ async fn test_cancel_offer() {
     setup.complete_borrower(cancel.into_inner());
 
     // Verify collateral is back
-    let balance = setup.borrower_session.wollet().balance().unwrap();
-    let collateral_balance = balance.get(&collateral).copied().unwrap_or(0);
-    assert!(collateral_balance >= 200_000);
+    assert!(setup.borrower_balance(collateral) >= 200_000);
 
     // Verify the offer status changed to Cancelled
     wait_offer(
@@ -681,9 +688,7 @@ async fn test_liquidate_offer() {
     setup.complete_lender(liquidate.into_inner());
 
     // Verify lender received the collateral
-    let balance = setup.lender_session.wollet().balance().unwrap();
-    let collateral_balance = balance.get(&collateral).copied().unwrap_or(0);
-    assert!(collateral_balance >= 200_000);
+    assert!(setup.lender_balance(collateral) >= 200_000);
 
     wait_offer(OfferStatus::Liquidated, Some(item.id), &indexer_client).await;
 }

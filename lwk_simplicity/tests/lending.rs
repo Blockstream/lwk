@@ -1,7 +1,8 @@
 use indexer::*;
 use lwk_common::Signer;
 use lwk_signer::SwSigner;
-use lwk_wollet::elements::AssetId;
+use lwk_wollet::elements::pset::PartiallySignedTransaction;
+use lwk_wollet::elements::{AssetId, Txid};
 use std::str::FromStr;
 
 use lwk_simplicity::lending::*;
@@ -12,6 +13,21 @@ use lwk_wollet::*;
 mod common;
 mod indexer;
 use common::*;
+
+fn complete(
+    mut pset: PartiallySignedTransaction,
+    env: &TestEnv,
+    client: &ElectrumClient,
+    signer: &SwSigner,
+    session: &mut LendingSession,
+) -> Txid {
+    signer.sign(&mut pset).unwrap();
+    let tx = session.finalize(&mut pset).unwrap();
+    let txid = client.broadcast(&tx).unwrap();
+    env.elementsd_generate(1);
+    session.sync().unwrap();
+    txid
+}
 
 struct LendingSessionTest {
     env: TestEnv,
@@ -119,6 +135,26 @@ impl LendingSessionTest {
             protocol_fee_keeper_asset_id,
         }
     }
+
+    fn complete_borrower(&mut self, pset: PartiallySignedTransaction) -> Txid {
+        complete(
+            pset,
+            &self.env,
+            &self.client,
+            &self.borrower_signer,
+            &mut self.borrower_session,
+        )
+    }
+
+    fn complete_lender(&mut self, pset: PartiallySignedTransaction) -> Txid {
+        complete(
+            pset,
+            &self.env,
+            &self.client,
+            &self.lender_signer,
+            &mut self.lender_session,
+        )
+    }
 }
 
 #[tokio::test]
@@ -138,13 +174,8 @@ async fn test_borrow_flow() {
         .borrower_session
         .borrower_prepare(BorrowerAccountParams {})
         .unwrap();
-    let mut pset = prepared.inner().clone();
-    setup.borrower_signer.sign(&mut pset).unwrap();
-    let tx = setup.borrower_session.finalize(&mut pset).unwrap();
-    let txid = setup.client.broadcast(&tx).unwrap();
+    let txid = setup.complete_borrower(prepared.inner().clone());
     let transaction = setup.client.get_transaction(txid).unwrap();
-    setup.env.elementsd_generate(1);
-    setup.borrower_session.sync().unwrap();
 
     // Check if indexer is showing our factory by script_pubkey
     let spk = format!("{:x}", transaction.output[0].script_pubkey);
@@ -176,12 +207,7 @@ async fn test_borrow_flow() {
         .borrower_create_offer(borrow_details, factory)
         .unwrap();
 
-    let mut pset = create.into_inner();
-    setup.borrower_signer.sign(&mut pset).unwrap();
-    let tx = setup.borrower_session.finalize(&mut pset).unwrap();
-    let creation_txid = setup.client.broadcast(&tx).unwrap();
-    setup.env.elementsd_generate(1);
-    setup.borrower_session.sync().unwrap();
+    let creation_txid = setup.complete_borrower(create.into_inner());
 
     // Check if indexer is showing our offer.
     let offer = wait_offer(OfferStatus::Pending, None, &setup.indexer_client).await;
@@ -203,11 +229,7 @@ async fn test_borrow_flow() {
         })
         .unwrap();
 
-    let mut pset = accept.into_inner();
-    setup.lender_signer.sign(&mut pset).unwrap();
-    let tx = setup.lender_session.finalize(&mut pset).unwrap();
-    let acceptance_txid = setup.client.broadcast(&tx).unwrap();
-    setup.env.elementsd_generate(1);
+    let acceptance_txid = setup.complete_lender(accept.into_inner());
     setup.borrower_session.sync().unwrap();
 
     // Verify the offer status changed to Active in the indexer
@@ -222,12 +244,7 @@ async fn test_borrow_flow() {
         })
         .unwrap();
 
-    let mut pset = claim.into_inner();
-    setup.borrower_signer.sign(&mut pset).unwrap();
-    let tx = setup.borrower_session.finalize(&mut pset).unwrap();
-    setup.client.broadcast(&tx).unwrap();
-    setup.env.elementsd_generate(1);
-    setup.borrower_session.sync().unwrap();
+    setup.complete_borrower(claim.into_inner());
 
     // Check if principal present in the wallet
     let balance = setup.borrower_session.wollet().balance().unwrap();
@@ -265,11 +282,7 @@ async fn test_borrow_flow() {
         })
         .unwrap();
 
-    let mut pset = repay.into_inner();
-    setup.borrower_signer.sign(&mut pset).unwrap();
-    let tx = setup.borrower_session.finalize(&mut pset).unwrap();
-    let repayment_txid = setup.client.broadcast(&tx).unwrap();
-    setup.env.elementsd_generate(1);
+    let repayment_txid = setup.complete_borrower(repay.into_inner());
 
     // Verify the offer status changed to Repaid in the indexer
     wait_offer(
@@ -292,12 +305,7 @@ async fn test_borrow_flow() {
         })
         .unwrap();
 
-    let mut pset = claim_repayment.into_inner();
-    setup.lender_signer.sign(&mut pset).unwrap();
-    let tx = setup.lender_session.finalize(&mut pset).unwrap();
-    setup.client.broadcast(&tx).unwrap();
-    setup.env.elementsd_generate(1);
-    setup.lender_session.sync().unwrap();
+    setup.complete_lender(claim_repayment.into_inner());
 
     let balance = setup.lender_session.wollet().balance().unwrap();
     let principal_balance = balance.get(&principal).copied().unwrap_or(0);
@@ -323,12 +331,7 @@ async fn test_partial_repayment_flow() {
         .borrower_session
         .borrower_prepare(BorrowerAccountParams {})
         .unwrap();
-    let mut pset = prepared.inner().clone();
-    setup.borrower_signer.sign(&mut pset).unwrap();
-    let tx = setup.borrower_session.finalize(&mut pset).unwrap();
-    let txid = setup.client.broadcast(&tx).unwrap();
-    setup.env.elementsd_generate(1);
-    setup.borrower_session.sync().unwrap();
+    let txid = setup.complete_borrower(prepared.inner().clone());
     let transaction = setup.client.get_transaction(txid).unwrap();
 
     let spk = format!("{:x}", transaction.output[0].script_pubkey);
@@ -350,12 +353,7 @@ async fn test_partial_repayment_flow() {
         .borrower_session
         .borrower_create_offer(borrow_details, factory)
         .unwrap();
-    let mut pset = create.into_inner();
-    setup.borrower_signer.sign(&mut pset).unwrap();
-    let tx = setup.borrower_session.finalize(&mut pset).unwrap();
-    let creation_txid = setup.client.broadcast(&tx).unwrap();
-    setup.env.elementsd_generate(1);
-    setup.borrower_session.sync().unwrap();
+    let creation_txid = setup.complete_borrower(create.into_inner());
 
     let item = wait_offer(OfferStatus::Pending, None, &indexer_client).await;
 
@@ -368,12 +366,7 @@ async fn test_partial_repayment_flow() {
             protocol_fee_keeper_asset_id,
         })
         .unwrap();
-    let mut pset = accept.into_inner();
-    setup.lender_signer.sign(&mut pset).unwrap();
-    let tx = setup.lender_session.finalize(&mut pset).unwrap();
-    let acceptance_txid = setup.client.broadcast(&tx).unwrap();
-    setup.env.elementsd_generate(1);
-    setup.lender_session.sync().unwrap();
+    let acceptance_txid = setup.complete_lender(accept.into_inner());
     // The borrower needs to see the acceptance before claiming the principal
     setup.borrower_session.sync().unwrap();
     wait_offer(OfferStatus::Active, Some(item.id.clone()), &indexer_client).await;
@@ -386,12 +379,7 @@ async fn test_partial_repayment_flow() {
             protocol_fee_keeper_asset_id,
         })
         .unwrap();
-    let mut pset = claim.into_inner();
-    setup.borrower_signer.sign(&mut pset).unwrap();
-    let tx = setup.borrower_session.finalize(&mut pset).unwrap();
-    setup.client.broadcast(&tx).unwrap();
-    setup.env.elementsd_generate(1);
-    setup.borrower_session.sync().unwrap();
+    setup.complete_borrower(claim.into_inner());
 
     // Fund the borrower with principal for the repayments
     fund_wollet(
@@ -435,12 +423,7 @@ async fn test_partial_repayment_flow() {
             protocol_fee_keeper_asset_id,
         })
         .unwrap();
-    let mut pset = partial.into_inner();
-    setup.borrower_signer.sign(&mut pset).unwrap();
-    let tx = setup.borrower_session.finalize(&mut pset).unwrap();
-    let partial_1_txid = setup.client.broadcast(&tx).unwrap();
-    setup.env.elementsd_generate(1);
-    setup.borrower_session.sync().unwrap();
+    let partial_1_txid = setup.complete_borrower(partial.into_inner());
 
     // Partial #2: repays the remaining fee (500 + 1_500 = 2_000), so the protocol fee vault
     // reaches its supply goal and finalizes. The offer moves to the RepayingPrincipal phase.
@@ -456,12 +439,7 @@ async fn test_partial_repayment_flow() {
             protocol_fee_keeper_asset_id,
         })
         .unwrap();
-    let mut pset = partial.into_inner();
-    setup.borrower_signer.sign(&mut pset).unwrap();
-    let tx = setup.borrower_session.finalize(&mut pset).unwrap();
-    let partial_2_txid = setup.client.broadcast(&tx).unwrap();
-    setup.env.elementsd_generate(1);
-    setup.borrower_session.sync().unwrap();
+    let partial_2_txid = setup.complete_borrower(partial.into_inner());
 
     // Partial #3: principal phase, only the lender vault is supplied.
     let partial = setup
@@ -476,12 +454,7 @@ async fn test_partial_repayment_flow() {
             protocol_fee_keeper_asset_id,
         })
         .unwrap();
-    let mut pset = partial.into_inner();
-    setup.borrower_signer.sign(&mut pset).unwrap();
-    let tx = setup.borrower_session.finalize(&mut pset).unwrap();
-    let partial_3_txid = setup.client.broadcast(&tx).unwrap();
-    setup.env.elementsd_generate(1);
-    setup.borrower_session.sync().unwrap();
+    let partial_3_txid = setup.complete_borrower(partial.into_inner());
 
     let covenant_outpoint = lwk_wollet::elements::OutPoint {
         txid: partial_3_txid,
@@ -545,12 +518,7 @@ async fn test_partial_repayment_flow() {
             protocol_fee_keeper_asset_id,
         })
         .unwrap();
-    let mut pset = repay.into_inner();
-    setup.borrower_signer.sign(&mut pset).unwrap();
-    let tx = setup.borrower_session.finalize(&mut pset).unwrap();
-    let repayment_txid = setup.client.broadcast(&tx).unwrap();
-    setup.env.elementsd_generate(1);
-    setup.borrower_session.sync().unwrap();
+    let repayment_txid = setup.complete_borrower(repay.into_inner());
 
     wait_offer(OfferStatus::Repaid, Some(item.id.clone()), &indexer_client).await;
 
@@ -565,12 +533,7 @@ async fn test_partial_repayment_flow() {
             protocol_fee_keeper_asset_id,
         })
         .unwrap();
-    let mut pset = claim_repayment.into_inner();
-    setup.lender_signer.sign(&mut pset).unwrap();
-    let tx = setup.lender_session.finalize(&mut pset).unwrap();
-    setup.client.broadcast(&tx).unwrap();
-    setup.env.elementsd_generate(1);
-    setup.lender_session.sync().unwrap();
+    setup.complete_lender(claim_repayment.into_inner());
 
     // The lender receives principal + interest - protocol fee regardless of how the repayment
     // was split between partial and full transactions.
@@ -601,13 +564,8 @@ async fn test_cancel_offer() {
         .borrower_session
         .borrower_prepare(BorrowerAccountParams {})
         .unwrap();
-    let mut pset = prepared.inner().clone();
-    setup.borrower_signer.sign(&mut pset).unwrap();
-    let tx = setup.borrower_session.finalize(&mut pset).unwrap();
-    let txid = setup.client.broadcast(&tx).unwrap();
+    let txid = setup.complete_borrower(prepared.inner().clone());
     let transaction = setup.client.get_transaction(txid).unwrap();
-    setup.env.elementsd_generate(1);
-    setup.borrower_session.sync().unwrap();
 
     let spk = format!("{:x}", transaction.output[0].script_pubkey);
     let factory = wait_factory(spk, &setup.indexer_client).await;
@@ -626,12 +584,7 @@ async fn test_cancel_offer() {
         .borrower_session
         .borrower_create_offer(borrow_details, factory)
         .unwrap();
-    let mut pset = create.into_inner();
-    setup.borrower_signer.sign(&mut pset).unwrap();
-    let tx = setup.borrower_session.finalize(&mut pset).unwrap();
-    let creation_txid = setup.client.broadcast(&tx).unwrap();
-    setup.env.elementsd_generate(1);
-    setup.borrower_session.sync().unwrap();
+    let creation_txid = setup.complete_borrower(create.into_inner());
 
     let item = wait_offer(OfferStatus::Pending, None, &setup.indexer_client).await;
 
@@ -643,12 +596,7 @@ async fn test_cancel_offer() {
             protocol_fee_keeper_asset_id,
         })
         .unwrap();
-    let mut pset = cancel.into_inner();
-    setup.borrower_signer.sign(&mut pset).unwrap();
-    let tx = setup.borrower_session.finalize(&mut pset).unwrap();
-    setup.client.broadcast(&tx).unwrap();
-    setup.env.elementsd_generate(1);
-    setup.borrower_session.sync().unwrap();
+    setup.complete_borrower(cancel.into_inner());
 
     // Verify collateral is back
     let balance = setup.borrower_session.wollet().balance().unwrap();
@@ -680,13 +628,8 @@ async fn test_liquidate_offer() {
         .borrower_session
         .borrower_prepare(BorrowerAccountParams {})
         .unwrap();
-    let mut pset = prepared.inner().clone();
-    setup.borrower_signer.sign(&mut pset).unwrap();
-    let tx = setup.borrower_session.finalize(&mut pset).unwrap();
-    let txid = setup.client.broadcast(&tx).unwrap();
+    let txid = setup.complete_borrower(prepared.inner().clone());
     let transaction = setup.client.get_transaction(txid).unwrap();
-    setup.env.elementsd_generate(1);
-    setup.borrower_session.sync().unwrap();
 
     let spk = format!("{:x}", transaction.output[0].script_pubkey);
     let factory = wait_factory(spk, &setup.indexer_client).await;
@@ -705,12 +648,7 @@ async fn test_liquidate_offer() {
         .borrower_session
         .borrower_create_offer(borrow_details, factory)
         .unwrap();
-    let mut pset = create.into_inner();
-    setup.borrower_signer.sign(&mut pset).unwrap();
-    let tx = setup.borrower_session.finalize(&mut pset).unwrap();
-    let creation_txid = setup.client.broadcast(&tx).unwrap();
-    setup.env.elementsd_generate(1);
-    setup.borrower_session.sync().unwrap();
+    let creation_txid = setup.complete_borrower(create.into_inner());
 
     let item = wait_offer(OfferStatus::Pending, None, &setup.indexer_client).await;
 
@@ -724,12 +662,7 @@ async fn test_liquidate_offer() {
             protocol_fee_keeper_asset_id,
         })
         .unwrap();
-    let mut pset = accept.into_inner();
-    setup.lender_signer.sign(&mut pset).unwrap();
-    let tx = setup.lender_session.finalize(&mut pset).unwrap();
-    let acceptance_txid = setup.client.broadcast(&tx).unwrap();
-    setup.env.elementsd_generate(1);
-    setup.lender_session.sync().unwrap();
+    let acceptance_txid = setup.complete_lender(accept.into_inner());
 
     wait_offer(OfferStatus::Active, Some(item.id.clone()), &indexer_client).await;
 
@@ -770,12 +703,7 @@ async fn test_liquidate_offer() {
             protocol_fee_keeper_asset_id,
         })
         .unwrap();
-    let mut pset = liquidate.into_inner();
-    setup.lender_signer.sign(&mut pset).unwrap();
-    let tx = setup.lender_session.finalize(&mut pset).unwrap();
-    setup.client.broadcast(&tx).unwrap();
-    setup.env.elementsd_generate(1);
-    setup.lender_session.sync().unwrap();
+    setup.complete_lender(liquidate.into_inner());
 
     // Verify lender received the collateral
     let balance = setup.lender_session.wollet().balance().unwrap();

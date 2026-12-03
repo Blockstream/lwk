@@ -249,10 +249,7 @@ async fn test_borrow_flow() {
     // Check if principal present in the wallet
     let balance = setup.borrower_session.wollet().balance().unwrap();
     let principal_balance = balance.get(&principal).copied().unwrap_or(0);
-    assert!(
-        principal_balance >= 10000,
-        "borrower should have received the principal: got {principal_balance}, expected at least 10000"
-    );
+    assert!(principal_balance >= 10000);
 
     // Fund borrower with principal asset for repayment
     fund_wollet(
@@ -309,12 +306,8 @@ async fn test_borrow_flow() {
 
     let balance = setup.lender_session.wollet().balance().unwrap();
     let principal_balance = balance.get(&principal).copied().unwrap_or(0);
-    assert_eq!(
-        principal_balance,
-        // starting principal amount + 20% interest rate - 10% from interest for protocol keeper
-        11800,
-        "lender should have received principal from the finalized vault"
-    );
+    // starting principal amount + 20% interest rate - 10% from interest for protocol keeper
+    assert_eq!(principal_balance, 11800);
 }
 
 #[tokio::test]
@@ -394,20 +387,17 @@ async fn test_partial_repayment_flow() {
     // principal 10_000 + 20% interest = 12_000 total debt
     const TOTAL_DEBT: u64 = 12_000;
 
-    assert!(
-        setup
-            .borrower_session
-            .fully_repay_loan(RepaymentDetails {
-                active_covenant_outpoint: lwk_wollet::elements::OutPoint {
-                    txid: acceptance_txid,
-                    vout: 0,
-                },
-                current_debt: TOTAL_DEBT + 1,
-                protocol_fee_keeper_asset_id,
-            })
-            .is_err(),
-        "fully_repay_loan must reject a debt above the offer total"
-    );
+    assert!(setup
+        .borrower_session
+        .fully_repay_loan(RepaymentDetails {
+            active_covenant_outpoint: lwk_wollet::elements::OutPoint {
+                txid: acceptance_txid,
+                vout: 0,
+            },
+            current_debt: TOTAL_DEBT + 1,
+            protocol_fee_keeper_asset_id,
+        })
+        .is_err());
 
     // Partial #1: below the total fee, so the offer is in the NoRepayments phase and this tx
     // creates the lender and protocol fee vaults.
@@ -463,18 +453,15 @@ async fn test_partial_repayment_flow() {
 
     // Repaying the whole remaining debt through `partially_repay_loan` is rejected: that is a
     // full repayment and must go through `fully_repay_loan`.
-    assert!(
-        setup
-            .borrower_session
-            .partially_repay_loan(PartialRepaymentDetails {
-                active_covenant_outpoint: covenant_outpoint,
-                current_debt: 4_000,
-                amount_to_repay: 4_000,
-                protocol_fee_keeper_asset_id,
-            })
-            .is_err(),
-        "repaying the full debt via partially_repay_loan must fail"
-    );
+    assert!(setup
+        .borrower_session
+        .partially_repay_loan(PartialRepaymentDetails {
+            active_covenant_outpoint: covenant_outpoint,
+            current_debt: 4_000,
+            amount_to_repay: 4_000,
+            protocol_fee_keeper_asset_id,
+        })
+        .is_err());
 
     // Zero and above-debt amounts are rejected.
     assert!(setup
@@ -497,17 +484,14 @@ async fn test_partial_repayment_flow() {
         .is_err());
 
     // A wrong `current_debt` does not match the on-chain covenant script and is rejected.
-    assert!(
-        setup
-            .borrower_session
-            .fully_repay_loan(RepaymentDetails {
-                active_covenant_outpoint: covenant_outpoint,
-                current_debt: 4_001,
-                protocol_fee_keeper_asset_id,
-            })
-            .is_err(),
-        "fully_repay_loan must reject a debt that does not match the covenant"
-    );
+    assert!(setup
+        .borrower_session
+        .fully_repay_loan(RepaymentDetails {
+            active_covenant_outpoint: covenant_outpoint,
+            current_debt: 4_001,
+            protocol_fee_keeper_asset_id,
+        })
+        .is_err());
 
     // Full repayment of the remaining debt
     let repay = setup
@@ -539,18 +523,12 @@ async fn test_partial_repayment_flow() {
     // was split between partial and full transactions.
     let balance = setup.lender_session.wollet().balance().unwrap();
     let principal_balance = balance.get(&principal).copied().unwrap_or(0);
-    assert_eq!(
-        principal_balance, 11_800,
-        "lender should receive principal + interest - protocol fee after a sequence of partial repayments"
-    );
+    assert_eq!(principal_balance, 11_800);
 
     // All the collateral locked at offer creation is returned to the borrower.
     let balance = setup.borrower_session.wollet().balance().unwrap();
     let collateral_balance = balance.get(&collateral).copied().unwrap_or(0);
-    assert!(
-        collateral_balance >= 500_000,
-        "borrower should have all collateral back: got {collateral_balance}, expected at least 500000"
-    );
+    assert!(collateral_balance >= 500_000);
 }
 
 #[tokio::test]
@@ -601,10 +579,7 @@ async fn test_cancel_offer() {
     // Verify collateral is back
     let balance = setup.borrower_session.wollet().balance().unwrap();
     let collateral_balance = balance.get(&collateral).copied().unwrap_or(0);
-    assert!(
-        collateral_balance >= 200_000,
-        "borrower should have received collateral back after cancellation"
-    );
+    assert!(collateral_balance >= 200_000);
 
     // Verify the offer status changed to Cancelled
     wait_offer(
@@ -708,10 +683,7 @@ async fn test_liquidate_offer() {
     // Verify lender received the collateral
     let balance = setup.lender_session.wollet().balance().unwrap();
     let collateral_balance = balance.get(&collateral).copied().unwrap_or(0);
-    assert!(
-        collateral_balance >= 200_000,
-        "lender should have received collateral from liquidation"
-    );
+    assert!(collateral_balance >= 200_000);
 
     wait_offer(OfferStatus::Liquidated, Some(item.id), &indexer_client).await;
 }

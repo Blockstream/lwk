@@ -466,55 +466,43 @@ async fn test_partial_repayment_flow() {
 
     // Repaying the whole remaining debt through `partially_repay_loan` is rejected: that is a
     // full repayment and must go through `fully_repay_loan`.
+    let mut details = PartialRepaymentDetails {
+        active_covenant_outpoint: covenant_outpoint,
+        current_debt: 4_000,
+        amount_to_repay: 4_000,
+        protocol_fee_keeper_asset_id,
+    };
     assert!(setup
         .borrower_session
-        .partially_repay_loan(PartialRepaymentDetails {
-            active_covenant_outpoint: covenant_outpoint,
-            current_debt: 4_000,
-            amount_to_repay: 4_000,
-            protocol_fee_keeper_asset_id,
-        })
+        .partially_repay_loan(details.clone())
         .is_err());
 
     // Zero and above-debt amounts are rejected.
+    details.amount_to_repay = 0;
     assert!(setup
         .borrower_session
-        .partially_repay_loan(PartialRepaymentDetails {
-            active_covenant_outpoint: covenant_outpoint,
-            current_debt: 4_000,
-            amount_to_repay: 0,
-            protocol_fee_keeper_asset_id,
-        })
+        .partially_repay_loan(details.clone())
         .is_err());
+    details.amount_to_repay = 5_000;
     assert!(setup
         .borrower_session
-        .partially_repay_loan(PartialRepaymentDetails {
-            active_covenant_outpoint: covenant_outpoint,
-            current_debt: 4_000,
-            amount_to_repay: 5_000,
-            protocol_fee_keeper_asset_id,
-        })
+        .partially_repay_loan(details)
         .is_err());
 
     // A wrong `current_debt` does not match the on-chain covenant script and is rejected.
+    let mut repayment = RepaymentDetails {
+        active_covenant_outpoint: covenant_outpoint,
+        current_debt: 4_001,
+        protocol_fee_keeper_asset_id,
+    };
     assert!(setup
         .borrower_session
-        .fully_repay_loan(RepaymentDetails {
-            active_covenant_outpoint: covenant_outpoint,
-            current_debt: 4_001,
-            protocol_fee_keeper_asset_id,
-        })
+        .fully_repay_loan(repayment.clone())
         .is_err());
 
     // Full repayment of the remaining debt
-    let repay = setup
-        .borrower_session
-        .fully_repay_loan(RepaymentDetails {
-            active_covenant_outpoint: covenant_outpoint,
-            current_debt: 4_000,
-            protocol_fee_keeper_asset_id,
-        })
-        .unwrap();
+    repayment.current_debt = 4_000;
+    let repay = setup.borrower_session.fully_repay_loan(repayment).unwrap();
     let repayment_txid = setup.complete_borrower(repay.into_inner());
 
     wait_offer(OfferStatus::Repaid, Some(item.id.clone()), &indexer_client).await;

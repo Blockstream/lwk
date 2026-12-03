@@ -1605,12 +1605,14 @@ pub struct LiquidateOfferDetails {
     pub protocol_fee_keeper_asset_id: AssetId,
 }
 
+#[derive(Clone)]
 pub struct RepaymentDetails {
     pub active_covenant_outpoint: OutPoint,
     pub current_debt: u64,
     pub protocol_fee_keeper_asset_id: AssetId,
 }
 
+#[derive(Clone)]
 pub struct PartialRepaymentDetails {
     pub active_covenant_outpoint: OutPoint,
     pub current_debt: u64,

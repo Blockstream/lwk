@@ -14,6 +14,9 @@ mod common;
 mod indexer;
 use common::*;
 
+const INITIAL_COLLATERAL: u64 = 500_000;
+const INITIAL_PRINCIPAL: u64 = 10_000;
+
 fn complete(
     mut pset: PartiallySignedTransaction,
     env: &TestEnv,
@@ -96,7 +99,7 @@ impl LendingSessionTest {
             &mut borrower_wollet,
             &mut client,
             &env,
-            500_000,
+            INITIAL_COLLATERAL,
             Some(collateral),
         );
 
@@ -106,7 +109,7 @@ impl LendingSessionTest {
             &mut lender_wollet,
             &mut client,
             &env,
-            10_000,
+            INITIAL_PRINCIPAL,
             Some(principal),
         );
 
@@ -525,7 +528,7 @@ async fn test_partial_repayment_flow() {
     assert_eq!(setup.lender_balance(principal), 11_800);
 
     // All the collateral locked at offer creation is returned to the borrower.
-    assert!(setup.borrower_balance(collateral) >= 500_000);
+    assert!(setup.borrower_balance(collateral) >= INITIAL_COLLATERAL);
 }
 
 #[tokio::test]
@@ -574,7 +577,7 @@ async fn test_cancel_offer() {
     setup.complete_borrower(cancel.into_inner());
 
     // Verify collateral is back
-    assert!(setup.borrower_balance(collateral) >= 200_000);
+    assert!(setup.borrower_balance(collateral) >= INITIAL_COLLATERAL);
 
     // Verify the offer status changed to Cancelled
     wait_offer(

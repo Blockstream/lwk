@@ -247,6 +247,8 @@ impl Registry {
     ///
     /// Depending on version, contract are posted to the appropriate endpoint.
     pub async fn post(&self, data: &RegistryPost) -> Result<(), Error> {
+        data.contract.validate()?;
+
         let url = match data.contract.version() {
             0 => self.base_url.to_string(),
             2 => format!("{}/v2/assets", self.base_url),

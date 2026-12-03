@@ -210,7 +210,7 @@ impl Registry {
     pub fn new(base_url: &str) -> Self {
         Self {
             client: reqwest::Client::new(),
-            base_url: base_url.to_string(),
+            base_url: base_url.trim_end_matches('/').to_string(),
         }
     }
 
@@ -222,7 +222,7 @@ impl Registry {
     /// Fetch the contract, the issuance transaction and the issuance prevout of the given asset id from the registry
     pub async fn fetch(&self, asset_id: AssetId) -> Result<RegistryData, Error> {
         // TODO should discriminate between 404 and other errors
-        let url = format!("{}/{}", self.base_url.trim_end_matches("/"), asset_id);
+        let url = format!("{}/{}", self.base_url, asset_id);
         let response = self.client.get(url).timeout(TIMEOUT).send().await?;
         let data = response.json::<RegistryData>().await?;
         data.contract.validate()?;

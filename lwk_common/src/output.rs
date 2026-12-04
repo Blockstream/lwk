@@ -4,7 +4,7 @@ use elements::pset::{Output, PartiallySignedTransaction};
 use elements::secp256k1_zkp::{All, Secp256k1};
 use elements::{AssetId, Script};
 
-use elements::bitcoin::bip32::{DerivationPath, Fingerprint};
+use elements::bitcoin::bip32::{ChildNumber, DerivationPath, Fingerprint};
 use elements::bitcoin::PublicKey as BitcoinPublicKey;
 use elements::taproot::TapLeafHash;
 use elements_miniscript::elements::secp256k1_zkp::XOnlyPublicKey;
@@ -48,15 +48,14 @@ pub(crate) fn is_mine(
     for path in paths {
         // TODO should I check descriptor derivation path is compatible with given bip32_derivation?
         // TODO consider fingerprint if available
-        if path.is_empty() {
-            continue;
-        }
-        let wildcard_index = path[path.len() - 1];
+        let index = match path.as_ref().last() {
+            Some(ChildNumber::Normal { index }) => *index,
+            // Skip hints we cannot derive from, a bogus entry must not abort the search
+            _ => continue,
+        };
         for d in descriptor.descriptor.clone().into_single_descriptors()? {
             // TODO improve by checking only the descriptor ending with the given path
-            let mine = d
-                .at_derivation_index(wildcard_index.into())?
-                .script_pubkey();
+            let mine = d.at_derivation_index(index)?.script_pubkey();
             if &mine == script_pubkey {
                 return Ok((true, Some(path.clone())));
             }
@@ -236,6 +235,7 @@ pub(crate) fn pset_outputs_details(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::str::FromStr;
 
     #[test]
     fn test_pset_outputs_details() {
@@ -354,5 +354,52 @@ mod tests {
         assert!(!fee.is_fully_explicit());
         assert_eq!(fee.asset(), None);
         assert_eq!(fee.satoshi(), None);
+    }
+
+    #[test]
+    fn test_skip_unusable_hints() {
+        let pset_str = include_str!("../test_data/pset_outputs/pset.base64");
+        let mut pset: PartiallySignedTransaction = pset_str.parse().unwrap();
+        let desc_str = include_str!("../test_data/pset_outputs/descriptor");
+        let desc: ConfidentialDescriptor<MiniscriptDescriptorPublicKey> = desc_str.parse().unwrap();
+        let params = &elements::AddressParams::LIQUID_TESTNET;
+        let balance = crate::pset_balance(&pset, &desc, params).unwrap();
+
+        // Hints we cannot derive from are skipped
+        let hardened_key = BitcoinPublicKey::from_str(
+            "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        )
+        .unwrap();
+        let empty_key = BitcoinPublicKey::from_str(
+            "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+        )
+        .unwrap();
+        let fingerprint = Fingerprint::from([0xde, 0xad, 0xbe, 0xef]);
+        let hardened = (fingerprint, DerivationPath::from_str("m/0h").unwrap());
+        let empty = (fingerprint, DerivationPath::master());
+        for input in pset.inputs_mut() {
+            input
+                .bip32_derivation
+                .insert(hardened_key, hardened.clone());
+            input.bip32_derivation.insert(empty_key, empty.clone());
+        }
+        for vout in [0, 1] {
+            let output = &mut pset.outputs_mut()[vout];
+            output
+                .bip32_derivation
+                .insert(hardened_key, hardened.clone());
+            output.bip32_derivation.insert(empty_key, empty.clone());
+        }
+
+        let outputs = pset_outputs_details(&pset, &desc).unwrap();
+        assert!(!outputs[0].is_owned());
+        assert!(outputs[1].is_owned());
+        assert_eq!(
+            outputs[1].derivation_path().unwrap().to_string(),
+            "84'/1'/0'/1/4"
+        );
+
+        let balance_hints = crate::pset_balance(&pset, &desc, params).unwrap();
+        assert_eq!(balance_hints.balances(), balance.balances());
     }
 }

@@ -180,15 +180,13 @@ pub fn pset_balance(
                 });
             }
             Some(txout) => {
-                if !is_mine(
+                let (is_owned, _) = is_mine(
                     &txout.script_pubkey,
                     descriptor,
                     &input.bip32_derivation,
                     &input.tap_key_origins,
-                )
-                .map(|(is_owned, _)| is_owned)
-                .unwrap_or(false)
-                {
+                )?;
+                if !is_owned {
                     // Ignore outputs we don't own
                     continue;
                 }
@@ -271,15 +269,13 @@ pub fn pset_balance(
             continue;
         }
 
-        if !is_mine(
+        let (is_owned, _) = is_mine(
             &output.script_pubkey,
             descriptor,
             &output.bip32_derivation,
             &output.tap_key_origins,
-        )
-        .map(|(is_owned, _)| is_owned)
-        .unwrap_or(false)
-        {
+        )?;
+        if !is_owned {
             // external recipients
             let (asset, amount) = verified_asset_value(&secp, output, idx)?;
             let blinding_pubkey = output.blinding_key.as_ref().map(|k| k.inner);

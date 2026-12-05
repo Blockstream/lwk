@@ -1226,6 +1226,11 @@ impl EsploraClientBuilder {
         }
         let headers = (&self.headers).try_into().expect("Expected valid headers");
         let builder = reqwest::Client::builder().default_headers(headers);
+        #[cfg(not(target_arch = "wasm32"))]
+        let builder = match &self.proxy {
+            Some(proxy) => builder.proxy(reqwest::Proxy::all(proxy)?),
+            None => builder,
+        };
         let timeout = self
             .timeout
             .map(|t| std::time::Duration::from_secs(t as u64));

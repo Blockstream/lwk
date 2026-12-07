@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.21.0
+
 * Added `Amp2::isRegistered()`.
 * Breaking: `Amp2::new()` takes a `network` parameter.
 * Removed `Amp2::new_testnet()`, use `Amp2::new()`.

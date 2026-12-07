@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.21.0
+
 * Add support for creating a `Contract` with version 2.
 * `Registry::post()` allows registering a `Contract` with version 2.
 

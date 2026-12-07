@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.21.0
+
 * Deprecated `Issuance::is_confidential()`; added `Issuance::asset_is_confidential()` and `Issuance::token_is_confidential()`, use them instead.
 
 ## 0.20.0

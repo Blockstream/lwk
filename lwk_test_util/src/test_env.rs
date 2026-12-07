@@ -321,6 +321,7 @@ impl TestEnvBuilder {
             "-minrelaytxfee=0",            // test tx with no fees/asset fees
             "-blockmintxfee=0",            // test tx with no fees/asset fees
             "-acceptunlimitedissuances=1",
+            "-rpcservertimeout=300",
             KEYPOOL_ARG,
         ];
         if let Some(bitcoind) = bitcoind.as_ref() {

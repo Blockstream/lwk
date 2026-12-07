@@ -60,7 +60,9 @@ pub use crate::sighash::{SighashCtx, SighashError};
 #[cfg(feature = "amp0")]
 pub use crate::signer::amp0::{Amp0Signer, Amp0SignerData};
 pub use crate::signer::{ss_path, SSAccountType, Signer};
-pub use crate::spv::{verify_block_signature, verify_tx_inclusion, TxInclusionProof};
+pub use crate::spv::{
+    verify_block_signature, verify_tx_inclusion, HeadersVerifier, SpvError, TxInclusionProof,
+};
 #[cfg(all(feature = "sqlite", not(target_arch = "wasm32")))]
 pub use crate::sqlite::{SqliteStore, SqliteStoreError};
 pub use crate::store::{

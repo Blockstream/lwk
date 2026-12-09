@@ -8,9 +8,10 @@ use crate::elements::AssetBlindingNonce;
 use crate::elements::{AssetId, BlockHash, OutPoint, Script, Transaction, TxOutSecrets, Txid};
 use crate::error::Error;
 use crate::hashes::{sha256t_hash_newtype, Hash};
+use crate::issuance::extract_issuances;
 use crate::model::{AddressResult, ExternalUtxo, IssuanceDetails, WalletTx, WalletTxOut};
 use crate::pegin::{FedPeg, PeginAddress};
-use crate::tx_builder::{extract_issuances, WolletTxBuilder};
+use crate::tx_builder::WolletTxBuilder;
 use crate::update::UpdatesPersister;
 use crate::util::EC;
 use crate::Network;
@@ -1073,9 +1074,10 @@ impl Wollet {
 
     /// Get the wallet (re)issuances
     pub fn issuances(&self) -> Result<Vec<IssuanceDetails>, Error> {
+        let descriptor = self.descriptor.ct_descriptor().ok();
         let mut r = vec![];
         for tx in self.transactions()? {
-            r.extend(extract_issuances(&tx.tx));
+            r.extend(extract_issuances(&tx.tx, descriptor));
         }
         Ok(r)
     }
@@ -1086,7 +1088,7 @@ impl Wollet {
     pub fn issuance(&self, asset: &AssetId) -> Result<IssuanceDetails, Error> {
         self.issuances()?
             .iter()
-            .find(|d| &d.asset == asset && !d.is_reissuance)
+            .find(|d| &d.asset() == asset && !d.is_reissuance())
             .cloned()
             .ok_or_else(|| Error::MissingIssuance)
     }

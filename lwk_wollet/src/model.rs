@@ -266,30 +266,118 @@ impl AddressResult {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct IssuanceDetails {
     /// Transaction id containing the issuance
-    pub txid: Txid,
+    pub(crate) txid: Txid,
 
     /// Input index containing the issuance
-    pub vin: u32,
+    pub(crate) vin: u32,
 
     /// Entropy of the issuance
-    pub entropy: [u8; 32],
+    pub(crate) entropy: [u8; 32],
 
     /// Asset id of the asset emitted
-    pub asset: AssetId,
+    pub(crate) asset: AssetId,
 
     /// Asset id of the reissuance token
-    pub token: AssetId,
+    pub(crate) token: AssetId,
 
     /// Amount of asset emitted
-    pub asset_amount: Option<u64>,
+    pub(crate) asset_amount: IssuanceAmount,
 
     /// Amount of reissuance token emitted
-    pub token_amount: Option<u64>,
+    pub(crate) token_amount: IssuanceAmount,
 
     /// Whether the issuance is a reissuance
-    pub is_reissuance: bool,
+    pub(crate) is_reissuance: bool,
     // asset_blinder
     // token_blinder
+}
+
+impl IssuanceDetails {
+    /// Transaction id containing the issuance
+    pub fn txid(&self) -> Txid {
+        self.txid
+    }
+
+    /// Input index containing the issuance
+    pub fn vin(&self) -> u32 {
+        self.vin
+    }
+
+    /// Entropy of the issuance
+    pub fn entropy(&self) -> [u8; 32] {
+        self.entropy
+    }
+
+    /// Asset id of the asset emitted
+    pub fn asset(&self) -> AssetId {
+        self.asset
+    }
+
+    /// Asset id of the reissuance token
+    pub fn token(&self) -> AssetId {
+        self.token
+    }
+
+    /// Whether the issuance is a reissuance
+    pub fn is_reissuance(&self) -> bool {
+        self.is_reissuance
+    }
+
+    /// Amount of asset emitted
+    ///
+    /// `None` if there is no amount or it couldn't be unblinded, use [`Self::asset_is_confidential`] to distinguish them.
+    ///
+    /// Unblinding supports only Elements Core SLIP77 blinding.
+    pub fn asset_satoshi(&self) -> Option<u64> {
+        self.asset_amount.satoshi()
+    }
+
+    /// Amount of reissuance token emitted
+    ///
+    /// `None` if there is no amount or it couldn't be unblinded, use [`Self::token_is_confidential`] to distinguish them.
+    ///
+    /// Unblinding supports only Elements Core SLIP77 blinding.
+    pub fn token_satoshi(&self) -> Option<u64> {
+        self.token_amount.satoshi()
+    }
+
+    /// Return true if the asset amount is confidential
+    pub fn asset_is_confidential(&self) -> bool {
+        self.asset_amount.is_confidential()
+    }
+
+    /// Return true if the reissuance token amount is confidential
+    pub fn token_is_confidential(&self) -> bool {
+        self.token_amount.is_confidential()
+    }
+}
+
+/// Amount emitted by an (re)issuance
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum IssuanceAmount {
+    /// No amount in the issuance, e.g. the token amount of a reissuance
+    Null,
+
+    /// Amount visible on-chain
+    Explicit(u64),
+
+    /// Amount blinded on-chain, `Some` if unblinded with the wallet blinding key
+    Confidential(Option<u64>),
+}
+
+impl IssuanceAmount {
+    fn satoshi(&self) -> Option<u64> {
+        match self {
+            IssuanceAmount::Null => None,
+            IssuanceAmount::Explicit(amount) => Some(*amount),
+            IssuanceAmount::Confidential(amount) => *amount,
+        }
+    }
+
+    fn is_confidential(&self) -> bool {
+        matches!(self, IssuanceAmount::Confidential(_))
+    }
 }
 
 pub(crate) struct DisplayTxOutSecrets<'a>(&'a TxOutSecrets);

@@ -7,7 +7,8 @@ use std::{
 
 use super::TxBuilder;
 use super::{add_external_input, measure_weight};
-use super::{extract_issuances, needs_blinding, BuiltTx};
+use super::{needs_blinding, BuiltTx};
+use crate::issuance::extract_issuances;
 use crate::{
     issuance::{IssuanceRequest, Issuances, ReissuanceRequest},
     model::{ExternalUtxo, Recipient},
@@ -374,15 +375,15 @@ impl TxBuilder {
                                   pset: &mut PartiallySignedTransaction|
          -> Result<(), Error> {
             let issuance = if let Some(issuance_tx) = request.issuance_tx {
-                extract_issuances(&issuance_tx)
+                extract_issuances(&issuance_tx, None)
                     .iter()
-                    .find(|i| i.asset == request.asset_to_reissue)
+                    .find(|i| i.asset() == request.asset_to_reissue)
                     .ok_or_else(|| Error::MissingIssuance)?
                     .clone()
             } else {
                 wollet.issuance(&request.asset_to_reissue)?
             };
-            let token = issuance.token;
+            let token = issuance.token();
 
             enum TokenInput<'a> {
                 InInputs(usize, AssetBlindingFactor),

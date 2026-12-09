@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+* Breaking: `IssuanceDetails` fields are private, read them with the new getters; `asset_amount` and `token_amount` are replaced by `asset_satoshi()`, `token_satoshi()`, `asset_is_confidential()` and `token_is_confidential()`.
+* `Wollet::issuances()` unblinds confidential (re)issuance amounts made by Elements Core with the wallet SLIP77 master blinding key.
+
 ## 0.21.0
 
 * Breaking: `Amp2::new()` takes a `network` parameter.

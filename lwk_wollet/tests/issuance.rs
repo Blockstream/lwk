@@ -3,12 +3,14 @@ use std::str::FromStr;
 use crate::test_wollet::*;
 use elements::encode::serialize;
 use elements::hex::DisplayHex;
-use elements::OutPoint;
+use elements::{OutPoint, Txid};
 use lwk_common::{Network, Signer};
 use lwk_signer::{AnySigner, SwSigner};
 use lwk_test_util::*;
 use lwk_wollet::{blocking::BlockchainBackend, WolletBuilder, WolletDescriptor};
-use lwk_wollet::{Contract, Error, IssuanceRequest, ReissuanceRequest, WalletTx, WalletTxOut};
+use lwk_wollet::{
+    Contract, Error, IssuanceDetails, IssuanceRequest, ReissuanceRequest, WalletTx, WalletTxOut,
+};
 
 #[test]
 fn test_assets_owned() {
@@ -875,4 +877,112 @@ fn test_multiple_issuance_outputs() {
     assert_ne!(outputs[0].script_pubkey, outputs[1].script_pubkey);
     assert_eq!(w.balance(&asset), 4);
     assert_eq!(w.balance(&token), 1);
+}
+
+/// Creates a wollet watching an elementsd output of the transaction, with blinding key derived
+/// from `mbk`, and returns the issuances it sees in the transaction
+fn elementsd_issuances(env: &TestEnv, txid: &serde_json::Value, mbk: &str) -> Vec<IssuanceDetails> {
+    let tx = env.elementsd_call("getrawtransaction", &[txid.clone(), true.into()]);
+    // find an output paying elementsd
+    let info = tx["vout"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|o| o["scriptPubKey"].get("address"))
+        .map(|address| env.elementsd_call("getaddressinfo", std::slice::from_ref(address)))
+        .find(|info| info["ismine"] == true)
+        .unwrap();
+    // elementsd output descriptor without checksum, e.g. `sh(wpkh(..))`
+    let output_desc = info["desc"].as_str().unwrap().split('#').next().unwrap();
+    let desc = format!("ct(slip77({mbk}),el{output_desc})");
+    let client = test_client_electrum(&env.electrum_url());
+    let mut w = TestWollet::new(client, &desc);
+    w.wait_for_tx_outside_list(&Txid::from_str(txid.as_str().unwrap()).unwrap());
+    w.wollet.issuances().unwrap()
+}
+
+/// elementsd issues 1 asset and 1 token to `address`, blinding the issuance with its own master blinding key
+fn elementsd_issue_to(env: &TestEnv, address: &str) -> String {
+    let raw = env.elementsd_call(
+        "createrawtransaction",
+        &[
+            serde_json::json!([]),
+            serde_json::json!([{ env.elementsd_getnewaddress().to_string(): 0.0001 }]),
+        ],
+    );
+    let funded = env.elementsd_call("fundrawtransaction", &[raw]);
+    let issued = env.elementsd_call(
+        "rawissueasset",
+        &[
+            funded["hex"].clone(),
+            serde_json::json!([{
+                "asset_amount": 1,
+                "asset_address": address,
+                "token_amount": 1,
+                "token_address": address,
+                "blind": true,
+            }]),
+        ],
+    );
+    let blinded = env.elementsd_call("blindrawtransaction", &[issued[0]["hex"].clone()]);
+    let signed = env.elementsd_call("signrawtransactionwithwallet", &[blinded]);
+    env.elementsd_sendrawtransaction(signed["hex"].as_str().unwrap())
+}
+
+#[test]
+fn test_unblind_elementsd_issuances() {
+    let env = TestEnvBuilder::from_env().with_electrum().build();
+    let mbk = env
+        .elementsd_call("dumpmasterblindingkey", &[])
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let issued = env.elementsd_call("issueasset", &[1.into(), 1.into()]);
+    let i = &elementsd_issuances(&env, &issued["txid"], &mbk)[0];
+    assert!(i.asset_is_confidential());
+    assert_eq!(i.asset_satoshi(), Some(100_000_000));
+    assert!(i.token_is_confidential());
+    assert_eq!(i.token_satoshi(), Some(100_000_000));
+
+    let reissued = env.elementsd_call("reissueasset", &[issued["asset"].clone(), 3.into()]);
+    let i = &elementsd_issuances(&env, &reissued["txid"], &mbk)[0];
+    // pin the assumption that Elements Core blinds reissuances same as issuances
+    assert!(i.asset_is_confidential());
+    assert_eq!(i.asset_satoshi(), Some(300_000_000));
+    assert!(!i.token_is_confidential());
+    assert_eq!(i.token_satoshi(), None);
+
+    let issued = env.elementsd_call("issueasset", &[0.into(), 1.into()]);
+    let i = &elementsd_issuances(&env, &issued["txid"], &mbk)[0];
+    assert!(i.asset_is_confidential());
+    assert_eq!(i.asset_satoshi(), Some(0));
+
+    let issued = env.elementsd_call("issueasset", &[1.into(), 1.into(), false.into()]);
+    let i = &elementsd_issuances(&env, &issued["txid"], &mbk)[0];
+    assert!(!i.asset_is_confidential());
+    assert_eq!(i.asset_satoshi(), Some(100_000_000));
+    assert!(!i.token_is_confidential());
+    assert_eq!(i.token_satoshi(), Some(100_000_000));
+}
+
+// TODO: add LWK to LWK case once LWK can blind issuances
+#[test]
+fn test_foreign_issuance_unknown() {
+    let env = TestEnvBuilder::from_env().with_electrum().build();
+    let client = test_client_electrum(&env.electrum_url());
+    let signer = generate_signer();
+    let mut w = TestWollet::new(client, &signer.wpkh_slip77_descriptor().unwrap());
+
+    let txid = elementsd_issue_to(&env, &w.address().to_string());
+    wait_for_tx(
+        &mut w.wollet,
+        &mut w.client,
+        &Txid::from_str(&txid).unwrap(),
+    );
+    let i = &w.wollet.issuances().unwrap()[0];
+    assert!(i.asset_is_confidential());
+    assert_eq!(i.asset_satoshi(), None);
+    assert!(i.token_is_confidential());
+    assert_eq!(i.token_satoshi(), None);
 }

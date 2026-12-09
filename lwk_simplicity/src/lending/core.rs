@@ -52,6 +52,8 @@ pub struct LendingSession {
     wollet: Wollet,
     client: AnyClient,
     fee_rate: f32,
+
+    protocol_fee_keeper_asset_id: AssetId,
 }
 
 impl LendingSession {
@@ -267,7 +269,7 @@ impl LendingSession {
             principal_asset_id: details.principal_asset_id,
             borrower_nft_asset_id: borrower_nft_details.asset_id,
             lender_nft_asset_id: lender_nft_details.asset_id,
-            protocol_fee_keeper_asset_id: details.protocol_fee_keeper_asset_id,
+            protocol_fee_keeper_asset_id: self.protocol_fee_keeper_asset_id,
             offer_parameters: OfferParameters {
                 collateral_amount: details.collateral_amount,
                 principal_amount: details.principal_amount,
@@ -322,11 +324,8 @@ impl LendingSession {
 
         let current_debt = details.current_debt;
 
-        let state = self.reconstruct_repayment_state(
-            details.active_covenant_outpoint,
-            current_debt,
-            details.protocol_fee_keeper_asset_id,
-        )?;
+        let state =
+            self.reconstruct_repayment_state(details.active_covenant_outpoint, current_debt)?;
         let offer_params = state.offer_params;
 
         let borrower_nft_utxo =
@@ -439,11 +438,8 @@ impl LendingSession {
 
         let debt_after = current_debt - details.amount_to_repay;
 
-        let state = self.reconstruct_repayment_state(
-            details.active_covenant_outpoint,
-            current_debt,
-            details.protocol_fee_keeper_asset_id,
-        )?;
+        let state =
+            self.reconstruct_repayment_state(details.active_covenant_outpoint, current_debt)?;
         let offer_params = state.offer_params;
 
         // Find borrower NFT and principal UTXOs via wollet
@@ -571,7 +567,7 @@ impl LendingSession {
 
         let offer = parse_and_verify_lending_offer(
             &creation_tx,
-            details.protocol_fee_keeper_asset_id,
+            self.protocol_fee_keeper_asset_id,
             simplex_network,
             &factory_auth_tx,
             &factory_tx,
@@ -672,7 +668,7 @@ impl LendingSession {
         // Reconstruct the LendingOffer from the creation transaction
         let mut offer = parse_and_verify_lending_offer(
             &creation_tx,
-            details.protocol_fee_keeper_asset_id,
+            self.protocol_fee_keeper_asset_id,
             simplex_network,
             &factory_auth_tx,
             &factory_tx,
@@ -814,7 +810,7 @@ impl LendingSession {
         let offer = parse_and_verify_offer_acceptance(
             &acceptance_tx,
             &creation_tx,
-            details.protocol_fee_keeper_asset_id,
+            self.protocol_fee_keeper_asset_id,
             simplex_network,
             &factory_auth_tx,
             &factory_tx,
@@ -931,7 +927,7 @@ impl LendingSession {
             details.last_debt,
             &acceptance_tx,
             &creation_tx,
-            details.protocol_fee_keeper_asset_id,
+            self.protocol_fee_keeper_asset_id,
             simplex_network,
             &factory_auth_tx,
             &factory_tx,
@@ -1053,7 +1049,7 @@ impl LendingSession {
         let offer = parse_and_verify_offer_acceptance(
             &acceptance_tx,
             &creation_tx,
-            details.protocol_fee_keeper_asset_id,
+            self.protocol_fee_keeper_asset_id,
             simplex_network,
             &factory_auth_tx,
             &factory_tx,
@@ -1373,7 +1369,6 @@ impl LendingSession {
         &self,
         active_covenant_outpoint: OutPoint,
         current_debt: u64,
-        protocol_fee_keeper_asset_id: AssetId,
     ) -> Result<RepaymentState, LendingError> {
         let simplex_network = to_simplicity_network(self.network);
 
@@ -1399,7 +1394,7 @@ impl LendingSession {
             current_debt,
             &acceptance_tx,
             &creation_tx,
-            protocol_fee_keeper_asset_id,
+            self.protocol_fee_keeper_asset_id,
             simplex_network,
             &factory_auth_tx,
             &factory_tx,
@@ -1480,6 +1475,7 @@ pub struct LendingSessionBuilder {
     descriptor: WolletDescriptor,
     client: Option<AnyClient>,
     fee_rate: f32,
+    protocol_fee_keeper_asset_id: Option<AssetId>,
 }
 
 impl LendingSessionBuilder {
@@ -1491,6 +1487,7 @@ impl LendingSessionBuilder {
             indexer_url: None,
             client: None,
             fee_rate: lwk_common::DEFAULT_FEE_RATE,
+            protocol_fee_keeper_asset_id: None,
         }
     }
 
@@ -1514,6 +1511,14 @@ impl LendingSessionBuilder {
         self
     }
 
+    pub fn set_protocol_fee_keeper_asset_id(
+        mut self,
+        protocol_fee_keeper_asset_id: AssetId,
+    ) -> Self {
+        self.protocol_fee_keeper_asset_id = Some(protocol_fee_keeper_asset_id);
+        self
+    }
+
     /// Build the [`LendingSession`].
     pub fn build(self) -> Result<LendingSession, LendingError> {
         let client = self
@@ -1524,6 +1529,10 @@ impl LendingSessionBuilder {
             .indexer_url
             .ok_or_else(|| LendingError::Config("indexer url is required".into()))?;
 
+        let protocol_fee_keeper_asset_id = self.protocol_fee_keeper_asset_id.ok_or_else(|| {
+            LendingError::Config("protocol fee keeper asset id is required".into())
+        })?;
+
         let wollet = WolletBuilder::new(self.network, self.descriptor)
             .build()
             .map_err(LendingError::Wallet)?;
@@ -1533,6 +1542,7 @@ impl LendingSessionBuilder {
             indexer_url,
             client,
             fee_rate: self.fee_rate,
+            protocol_fee_keeper_asset_id,
         })
     }
 }
@@ -1587,29 +1597,24 @@ pub struct OfferDetails {
     pub collateral_amount: u64,
     pub loan_expiration_time: u32,
     pub principal_interest_rate: u16,
-    pub protocol_fee_keeper_asset_id: AssetId,
 }
 
 pub struct AcceptOfferDetails {
     pub pending_offer_creation_txid: Txid,
-    pub protocol_fee_keeper_asset_id: AssetId,
 }
 
 pub struct CancelOfferDetails {
     pub creation_txid: Txid,
-    pub protocol_fee_keeper_asset_id: AssetId,
 }
 
 pub struct LiquidateOfferDetails {
     pub active_covenant_outpoint: OutPoint,
-    pub protocol_fee_keeper_asset_id: AssetId,
 }
 
 #[derive(Clone)]
 pub struct RepaymentDetails {
     pub active_covenant_outpoint: OutPoint,
     pub current_debt: u64,
-    pub protocol_fee_keeper_asset_id: AssetId,
 }
 
 #[derive(Clone)]
@@ -1617,12 +1622,10 @@ pub struct PartialRepaymentDetails {
     pub active_covenant_outpoint: OutPoint,
     pub current_debt: u64,
     pub amount_to_repay: u64,
-    pub protocol_fee_keeper_asset_id: AssetId,
 }
 
 pub struct ClaimPrincipalDetails {
     pub acceptance_txid: Txid,
-    pub protocol_fee_keeper_asset_id: AssetId,
 }
 
 pub struct ClaimRepaymentDetails {
@@ -1630,7 +1633,6 @@ pub struct ClaimRepaymentDetails {
     pub repayment_txid: Txid,
     /// Debt before the (full) repayment that finalized the lender vault.
     pub last_debt: u64,
-    pub protocol_fee_keeper_asset_id: AssetId,
 }
 
 pub struct BorrowerAccountParams {}

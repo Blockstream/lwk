@@ -94,15 +94,10 @@ async fn test_borrow_flow() {
     // Fully repay the loan as a borrower.
     // This would send principal to the lender vault, protocol fee keeper vault and return
     // locked collateral to the borrower.
-    let covenant_outpoint = lwk_wollet::elements::OutPoint {
-        txid: acceptance_txid,
-        vout: 0,
-    };
-
     let repay = env
         .borrower_session
         .fully_repay_loan(RepaymentDetails {
-            active_covenant_outpoint: covenant_outpoint,
+            covenant_txid: acceptance_txid,
             // principal 10_000 + 20% interest = 12_000
             current_debt: 12_000,
         })
@@ -124,7 +119,6 @@ async fn test_borrow_flow() {
     let claim_repayment = env
         .lender_session
         .lender_final_claim(ClaimRepaymentDetails {
-            lending_creation_txid: creation_txid,
             repayment_txid,
             last_debt: 12000,
         })
@@ -236,16 +230,9 @@ async fn test_liquidate_offer() {
 
     wait_offer(OfferStatus::Active, Some(item.id.clone()), &indexer_client).await;
 
-    let covenant_outpoint = lwk_wollet::elements::OutPoint {
-        txid: acceptance_txid,
-        vout: 0,
-    };
-
     // liquidate before expiration should fail to broadcast
     env.lender_session
-        .liquidate_offer(LiquidateOfferDetails {
-            active_covenant_outpoint: covenant_outpoint,
-        })
+        .liquidate_offer(LiquidateOfferDetails { acceptance_txid })
         .err()
         .expect("Liquidation should fail before expiration time");
 
@@ -266,9 +253,7 @@ async fn test_liquidate_offer() {
 
     let liquidate = env
         .lender_session
-        .liquidate_offer(LiquidateOfferDetails {
-            active_covenant_outpoint: covenant_outpoint,
-        })
+        .liquidate_offer(LiquidateOfferDetails { acceptance_txid })
         .unwrap();
     env.complete_lender(liquidate.into_inner());
 

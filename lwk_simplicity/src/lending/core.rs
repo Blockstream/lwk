@@ -318,8 +318,7 @@ impl LendingSession {
 
         let current_debt = details.current_debt;
 
-        let state =
-            self.reconstruct_repayment_state(details.active_covenant_outpoint, current_debt)?;
+        let state = self.reconstruct_repayment_state(details.covenant_txid, current_debt)?;
         let offer_params = state.offer_params;
 
         let borrower_nft_utxo =
@@ -430,8 +429,7 @@ impl LendingSession {
 
         let debt_after = current_debt - details.amount_to_repay;
 
-        let state =
-            self.reconstruct_repayment_state(details.active_covenant_outpoint, current_debt)?;
+        let state = self.reconstruct_repayment_state(details.covenant_txid, current_debt)?;
         let offer_params = state.offer_params;
 
         // Find borrower NFT and principal UTXOs via wollet
@@ -903,7 +901,13 @@ impl LendingSession {
         let acceptance_tx = self.find_acceptance_tx(covenant_outpoint)?;
 
         // Verify the offer parameters and the repayment transaction input-by-input.
-        let creation_tx = self.get_transaction(&details.lending_creation_txid)?;
+        let creation_txid = acceptance_tx
+            .input
+            .first()
+            .ok_or_else(|| LendingError::Generic("acceptance tx has no inputs".into()))?
+            .previous_output
+            .txid;
+        let creation_tx = self.get_transaction(&creation_txid)?;
         let (factory_auth_tx, factory_tx) = self.extract_auth_and_factory_tx(&creation_tx)?;
         let offer = parse_and_verify_offer_repayment(
             &repayment_tx,
@@ -1010,14 +1014,7 @@ impl LendingSession {
         const FEE_ESTIMATE: u64 = 250;
         const ACTIVE_COVENANT_VOUT: u32 = 0;
 
-        if details.active_covenant_outpoint.vout != ACTIVE_COVENANT_VOUT {
-            return Err(LendingError::Generic(format!(
-                "active covenant outpoint must reference output {ACTIVE_COVENANT_VOUT}, got {}",
-                details.active_covenant_outpoint.vout
-            )));
-        }
-
-        let acceptance_tx = self.get_transaction(&details.active_covenant_outpoint.txid)?;
+        let acceptance_tx = self.get_transaction(&details.acceptance_txid)?;
 
         let creation_txid = acceptance_tx
             .input
@@ -1057,7 +1054,10 @@ impl LendingSession {
             .clone();
 
         let active_offer_utxo = UTXO {
-            outpoint: details.active_covenant_outpoint,
+            outpoint: OutPoint {
+                txid: details.acceptance_txid,
+                vout: ACTIVE_COVENANT_VOUT,
+            },
             txout: covenant_txout.clone(),
             secrets: None,
         };
@@ -1350,13 +1350,27 @@ impl LendingSession {
     /// covenant.
     fn reconstruct_repayment_state(
         &self,
-        active_covenant_outpoint: OutPoint,
+        covenant_txid: Txid,
         current_debt: u64,
     ) -> Result<RepaymentState, LendingError> {
-        // Fetch the transaction containing the active covenant
-        let covenant_tx = self.get_transaction(&active_covenant_outpoint.txid)?;
+        const PENDING_COVENANT_VOUT: u32 = 5;
 
-        let acceptance_tx = self.find_acceptance_tx(active_covenant_outpoint)?;
+        // Fetch the transaction containing the active covenant
+        let covenant_tx = self.get_transaction(&covenant_txid)?;
+
+        let (covenant_vout, acceptance_tx) = match covenant_tx.input.first() {
+            Some(input) if input.previous_output.vout == PENDING_COVENANT_VOUT => {
+                (0, covenant_tx.clone())
+            }
+            _ => (
+                1,
+                self.find_acceptance_tx(OutPoint {
+                    txid: covenant_txid,
+                    vout: 1,
+                })?,
+            ),
+        };
+
         let creation_txid = acceptance_tx
             .input
             .first()
@@ -1371,7 +1385,7 @@ impl LendingSession {
         let (factory_auth_tx, factory_tx) = self.extract_auth_and_factory_tx(&creation_tx)?;
         let verified = parse_and_verify_active_offer(
             &covenant_tx,
-            active_covenant_outpoint.vout,
+            covenant_vout,
             current_debt,
             &acceptance_tx,
             &creation_tx,
@@ -1383,10 +1397,12 @@ impl LendingSession {
 
         let offer = verified.offer;
         let offer_params = *offer.get_parameters();
-        let covenant_txid = active_covenant_outpoint.txid;
 
         let active_covenant_utxo = UTXO {
-            outpoint: active_covenant_outpoint,
+            outpoint: OutPoint {
+                txid: covenant_txid,
+                vout: covenant_vout,
+            },
             txout: verified.covenant_txout,
             secrets: None,
         };
@@ -1590,18 +1606,18 @@ pub struct CancelOfferDetails {
 }
 
 pub struct LiquidateOfferDetails {
-    pub active_covenant_outpoint: OutPoint,
+    pub acceptance_txid: Txid,
 }
 
 #[derive(Clone)]
 pub struct RepaymentDetails {
-    pub active_covenant_outpoint: OutPoint,
+    pub covenant_txid: Txid,
     pub current_debt: u64,
 }
 
 #[derive(Clone)]
 pub struct PartialRepaymentDetails {
-    pub active_covenant_outpoint: OutPoint,
+    pub covenant_txid: Txid,
     pub current_debt: u64,
     pub amount_to_repay: u64,
 }
@@ -1611,7 +1627,6 @@ pub struct ClaimPrincipalDetails {
 }
 
 pub struct ClaimRepaymentDetails {
-    pub lending_creation_txid: Txid,
     pub repayment_txid: Txid,
     /// Debt before the (full) repayment that finalized the lender vault.
     pub last_debt: u64,

@@ -67,6 +67,9 @@ pub enum Error {
     #[error("Private blinding key not available")]
     MissingPrivateBlindingKey,
 
+    #[error("Dynamic epoch length must be greater than zero")]
+    ZeroDynamicEpochLength,
+
     #[error(transparent)]
     DescConversion(#[from] elements_miniscript::descriptor::ConversionError),
 

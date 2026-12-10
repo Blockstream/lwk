@@ -36,6 +36,7 @@ pub struct ElementsParamsBuilder {
     policy_asset: Option<AssetId>,
     genesis_hash: Option<BlockHash>,
     parent_genesis_hash: Option<bitcoin::BlockHash>,
+    dynamic_epoch_length: Option<u32>,
 }
 
 impl ElementsParamsBuilder {
@@ -62,10 +63,21 @@ impl ElementsParamsBuilder {
         self
     }
 
+    /// Specify the dynamic federation epoch length, as set by elementsd `-dynamic_epoch_length`.
+    pub fn with_dynamic_epoch_length(mut self, dynamic_epoch_length: u32) -> Self {
+        self.dynamic_epoch_length = Some(dynamic_epoch_length);
+        self
+    }
+
     /// Build Elements network parameters.
     ///
     /// Unspecified values would defined as default Liquid regtest parameters
     pub fn build(self) -> Result<ElementsParams, Error> {
+        // Default of elementsd custom chains.
+        let dynamic_epoch_length = self.dynamic_epoch_length.unwrap_or(10);
+        if dynamic_epoch_length == 0 {
+            return Err(Error::ZeroDynamicEpochLength);
+        }
         Ok(ElementsParams {
             policy_asset: self.policy_asset.unwrap_or(*LIQUID_REGTEST_POLICY_ASSET),
             genesis_hash: self
@@ -76,6 +88,7 @@ impl ElementsParamsBuilder {
                     .header
                     .block_hash()
             }),
+            dynamic_epoch_length,
         })
     }
 }
@@ -86,6 +99,7 @@ pub struct ElementsParams {
     policy_asset: AssetId,
     genesis_hash: BlockHash,
     parent_genesis_hash: bitcoin::BlockHash,
+    dynamic_epoch_length: u32,
 }
 
 /// The network of the elements blockchain.
@@ -169,7 +183,7 @@ impl Network {
         match self {
             Network::Liquid => 20160,
             Network::TestnetLiquid => 1000,
-            Network::CustomElements(_) => 10,
+            Network::CustomElements(params) => params.dynamic_epoch_length,
         }
     }
 

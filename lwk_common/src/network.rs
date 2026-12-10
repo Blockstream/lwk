@@ -325,6 +325,17 @@ mod tests {
         assert_eq!(Network::Liquid.dynamic_epoch_length(), 20_160);
         assert_eq!(Network::TestnetLiquid.dynamic_epoch_length(), 1_000);
         assert_eq!(Network::default_regtest().dynamic_epoch_length(), 10);
+        let custom = Network::CustomElements(
+            ElementsParamsBuilder::new()
+                .with_dynamic_epoch_length(5)
+                .build()
+                .unwrap(),
+        );
+        assert_eq!(custom.dynamic_epoch_length(), 5);
+        assert!(ElementsParamsBuilder::new()
+            .with_dynamic_epoch_length(0)
+            .build()
+            .is_err());
         assert_eq!(Network::Liquid.total_valid_epochs(), 2);
         assert_eq!(Network::TestnetLiquid.total_valid_epochs(), 2);
         assert_eq!(Network::default_regtest().total_valid_epochs(), 2);

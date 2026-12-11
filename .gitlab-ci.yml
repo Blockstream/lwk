@@ -367,8 +367,9 @@ unit_tests_coverage:
   extends:
     - .base
     - .coverage_mixin
+    - .junit_mixin
   script:
-    - cargo nextest run --lib
+    - cargo nextest run --lib --profile ci
 
 coverage_report:
   stage: coverage

@@ -62,6 +62,7 @@ pub struct TestEnvBuilder {
     with_auth: bool,
     with_anyswap: bool,
     fedpeg_script: Option<String>,
+    dynafed_activation_height: Option<u32>,
 }
 
 impl TestEnvBuilder {
@@ -118,6 +119,7 @@ impl TestEnvBuilder {
             with_auth: false,
             with_anyswap: false,
             fedpeg_script: None,
+            dynafed_activation_height: None,
         }
     }
 
@@ -160,6 +162,13 @@ impl TestEnvBuilder {
     /// Configure the federation peg script used by Elements
     pub fn with_fedpeg_script(mut self, fedpeg_script: impl Into<String>) -> Self {
         self.fedpeg_script = Some(fedpeg_script.into());
+        self
+    }
+
+    /// Activate dynafed at `height` instead of from block 1, `height` must be at least 3
+    pub fn with_dynafed_activation_height(mut self, height: u32) -> Self {
+        assert!(height >= 3, "dynafed can't activate before height 3");
+        self.dynafed_activation_height = Some(height);
         self
     }
 
@@ -335,6 +344,16 @@ impl TestEnvBuilder {
             args.push(string_to_static_str(format!(
                 "-fedpegscript={fedpeg_script}"
             )));
+        }
+
+        if let Some(height) = self.dynafed_activation_height {
+            // With a 1 block signaling window, BIP9 activates 3 blocks after the start.
+            args.push(string_to_static_str(format!(
+                "-evbparams=dynafed:{}:::",
+                height - 3
+            )));
+            args.push("-con_nminerconfirmationwindow=1");
+            args.push("-con_nrulechangeactivationthreshold=1");
         }
 
         let zmq_endpoint = if self.with_zmq {

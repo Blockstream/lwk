@@ -12,8 +12,12 @@ use crate::{
 pub struct ElectrumClient {
     inner: Arc<Mutex<lwk_wollet::ElectrumClient>>,
 
+    // Replacing the builder would require storing equivalent config, offering little
+    // benefit over retaining the builder. Alternatively, changing the API would be
+    // necessary to facilitate proper shared state with cloning, which is not ideal.
     /// The builder used to create the client, kept so the client can be re-created with the
     /// same configuration (url, token provider, timeout, ...), e.g. by `clone_client`.
+    #[cfg(feature = "lightning")]
     builder: lwk_wollet::ElectrumClientBuilder,
 }
 
@@ -67,6 +71,7 @@ impl ElectrumClient {
         let client = builder.clone().build()?;
         Ok(Arc::new(Self {
             inner: Arc::new(Mutex::new(client)),
+            #[cfg(feature = "lightning")]
             builder,
         }))
     }
@@ -78,6 +83,7 @@ impl ElectrumClient {
         let client = builder.clone().build()?;
         Ok(Arc::new(Self {
             inner: Arc::new(Mutex::new(client)),
+            #[cfg(feature = "lightning")]
             builder,
         }))
     }
@@ -90,6 +96,7 @@ impl ElectrumClient {
         let client = builder.clone().build()?;
         Ok(Arc::new(Self {
             inner: Arc::new(Mutex::new(client)),
+            #[cfg(feature = "lightning")]
             builder,
         }))
     }
@@ -168,6 +175,7 @@ impl ElectrumClient {
     }
 }
 
+#[cfg(feature = "lightning")]
 impl ElectrumClient {
     /// Create a new electrum client with the same connection parameters
     pub(crate) fn clone_client(&self) -> Result<lwk_wollet::ElectrumClient, LwkError> {

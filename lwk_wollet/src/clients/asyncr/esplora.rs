@@ -1216,6 +1216,15 @@ impl EsploraClient {
     }
 }
 
+impl EsploraClient {
+    /// Clone this client with a fresh request counter.
+    pub fn clone_empty(&self) -> Self {
+        let mut client = self.clone();
+        client.requests = Arc::new(AtomicUsize::new(0));
+        client
+    }
+}
+
 impl EsploraClientBuilder {
     /// Consume the builder and build a new [`EsploraClient`]
     pub fn build(self) -> Result<EsploraClient, Error> {

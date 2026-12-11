@@ -2,10 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use lwk_wollet::{
-    asyncr,
-    clients::blocking::{self, BlockchainBackend},
-};
+use lwk_wollet::clients::blocking::{self, BlockchainBackend};
 
 use crate::{BlockHeader, LwkError, Network, Transaction, Txid, Update, Wollet, WolletDescriptor};
 
@@ -16,9 +13,6 @@ use crate::{BlockHeader, LwkError, Network, Transaction, Txid, Update, Wollet, W
 #[derive(uniffi::Object, Debug)]
 pub struct EsploraClient {
     pub(crate) inner: Mutex<blocking::EsploraClient>,
-
-    /// The builder used to create the client, used to create a new client with the same configuration.
-    pub(crate) builder: lwk_wollet::clients::EsploraClientBuilder,
 }
 
 /// A blockchain backend implementation based on the
@@ -26,9 +20,6 @@ pub struct EsploraClient {
 #[derive(uniffi::Object, Debug)]
 pub struct WaterfallsClient {
     pub(crate) inner: Mutex<blocking::WaterfallsClient>,
-
-    /// The builder used to create the client, used to create a new client with the same configuration.
-    pub(crate) builder: lwk_wollet::clients::WaterfallsClientBuilder,
 }
 
 /// A blocking Waterfalls descriptor subscription stream.
@@ -311,10 +302,9 @@ impl EsploraClient {
     #[uniffi::constructor]
     pub fn new(url: &str, network: &Network) -> Result<Arc<Self>, LwkError> {
         let builder = lwk_wollet::clients::EsploraClientBuilder::new(url, network.into());
-        let client = builder.clone().build_blocking()?;
+        let client = builder.build_blocking()?;
         Ok(Arc::new(Self {
             inner: Mutex::new(client),
-            builder,
         }))
     }
 
@@ -324,10 +314,9 @@ impl EsploraClient {
         #[allow(deprecated)]
         let builder =
             lwk_wollet::clients::EsploraClientBuilder::new(url, network.into()).waterfalls(true);
-        let client = builder.clone().build_blocking()?;
+        let client = builder.build_blocking()?;
         Ok(Arc::new(Self {
             inner: Mutex::new(client),
-            builder,
         }))
     }
 
@@ -335,10 +324,9 @@ impl EsploraClient {
     #[uniffi::constructor]
     pub fn from_builder(builder: EsploraClientBuilder) -> Result<Arc<Self>, LwkError> {
         let builder = lwk_wollet::clients::EsploraClientBuilder::from(builder);
-        let client = builder.clone().build_blocking()?;
+        let client = builder.build_blocking()?;
         Ok(Arc::new(Self {
             inner: Mutex::new(client),
-            builder,
         }))
     }
 
@@ -408,10 +396,9 @@ impl WaterfallsClient {
     #[uniffi::constructor]
     pub fn new(url: &str, network: &Network) -> Result<Arc<Self>, LwkError> {
         let builder = lwk_wollet::clients::WaterfallsClientBuilder::new(url, network.into());
-        let client = builder.clone().build_blocking()?;
+        let client = builder.build_blocking()?;
         Ok(Arc::new(Self {
             inner: Mutex::new(client),
-            builder,
         }))
     }
 
@@ -419,10 +406,9 @@ impl WaterfallsClient {
     #[uniffi::constructor]
     pub fn from_builder(builder: WaterfallsClientBuilder) -> Result<Arc<Self>, LwkError> {
         let builder = lwk_wollet::clients::WaterfallsClientBuilder::from(builder);
-        let client = builder.clone().build_blocking()?;
+        let client = builder.build_blocking()?;
         Ok(Arc::new(Self {
             inner: Mutex::new(client),
-            builder,
         }))
     }
 
@@ -535,20 +521,6 @@ impl WaterfallsReconnectingSubscription {
     /// Stop the subscription stream and release its worker thread.
     pub fn close_subscription(&self) {
         self.inner.close();
-    }
-}
-
-impl EsploraClient {
-    /// Create a new esplora async client with the same connection parameters
-    pub(crate) fn clone_async_client(&self) -> Result<asyncr::EsploraClient, LwkError> {
-        Ok(self.builder.clone().build()?)
-    }
-}
-
-impl WaterfallsClient {
-    /// Create a new Waterfalls async client with the same connection parameters.
-    pub(crate) fn clone_async_client(&self) -> Result<asyncr::WaterfallsClient, LwkError> {
-        Ok(self.builder.clone().build()?)
     }
 }
 

@@ -38,3 +38,20 @@ fn test_tx_inclusion_proofs_electrum() {
     assert!(!verify_tx_inclusion(txid1, &proofs[1], root));
     assert!(!verify_tx_inclusion(txid2, &proofs[0], root));
 }
+
+#[test]
+fn test_dynafed_activation_height() {
+    let env = TestEnvBuilder::from_env()
+        .with_electrum()
+        .with_dynafed_activation_height(15)
+        .build();
+    let client = test_client_electrum(&env.electrum_url());
+
+    let [last_legacy, first_dynafed]: [_; 2] = client
+        .get_headers(&[14, 15], &HashMap::new())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert!(!last_legacy.is_dynafed());
+    assert!(first_dynafed.is_dynafed());
+}

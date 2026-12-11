@@ -55,3 +55,74 @@ fn test_dynafed_activation_height() {
     assert!(!last_legacy.is_dynafed());
     assert!(first_dynafed.is_dynafed());
 }
+
+fn elements_params(env: &TestEnv) -> lwk_common::ElementsParams {
+    let Network::CustomElements(params) = env.elementsd_network() else {
+        panic!("expected a custom network")
+    };
+    params
+}
+
+#[test]
+fn test_headers_verifier_active_from_start() {
+    let env = TestEnvBuilder::from_env().with_electrum().build();
+    let client = test_client_electrum(&env.electrum_url());
+
+    // Regtest is dynafed since block 1, so the last legacy header is the genesis.
+    let [genesis, first_dynafed]: [_; 2] = client
+        .get_headers(&[0, 1], &HashMap::new())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert!(!genesis.is_dynafed());
+    assert!(first_dynafed.is_dynafed());
+
+    lwk_common::HeadersVerifier::new_custom(
+        elements_params(&env),
+        &genesis,
+        &genesis,
+        &first_dynafed,
+    )
+    .unwrap();
+}
+
+#[test]
+fn test_headers_verifier_custom_activation_height() {
+    let env = TestEnvBuilder::from_env()
+        .with_electrum()
+        .with_dynafed_activation_height(15)
+        .build();
+    let client = test_client_electrum(&env.electrum_url());
+
+    let [genesis, last_legacy, first_dynafed]: [_; 3] = client
+        .get_headers(&[0, 14, 15], &HashMap::new())
+        .unwrap()
+        .try_into()
+        .unwrap();
+
+    let verifier = lwk_common::HeadersVerifier::new_custom(
+        elements_params(&env),
+        &genesis,
+        &last_legacy,
+        &first_dynafed,
+    )
+    .unwrap();
+    // With epoch length 10, the first dynafed params cover heights 15 to 19.
+    let headers = client
+        .get_headers(&[0, 15, 19, 20], &HashMap::new())
+        .unwrap();
+    let expected = [
+        Ok(()),
+        Ok(()),
+        Ok(()),
+        Err(lwk_common::SpvError::NotCovered),
+    ];
+    for (header, expected) in headers.iter().zip(expected) {
+        assert_eq!(
+            verifier.verify_header(header),
+            expected,
+            "{}",
+            header.height
+        );
+    }
+}

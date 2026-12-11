@@ -162,3 +162,139 @@ impl HeadersVerifier {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ElementsParamsBuilder;
+
+    fn header(hex: &str) -> BlockHeader {
+        deserialize(&elements::hex::decode_to_vec(hex.trim()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn test_headers_verifier_hardcoded() {
+        HeadersVerifier::new_liquid().unwrap();
+        HeadersVerifier::new_testnet().unwrap();
+    }
+
+    #[test]
+    fn test_headers_verifier_activation_fails() {
+        use SpvError::*;
+
+        let params = ElementsParamsBuilder::new()
+            .with_genesis_hash(Network::Liquid.genesis_hash())
+            .build()
+            .unwrap();
+        let genesis = genesis_block(&NetworkParams::liquidv1()).header;
+        let last_legacy = header(include_str!("headers/block_header_1_517_039.hex"));
+        let first_dynafed = header(include_str!("headers/block_header_1_517_040.hex"));
+        let mut tampered_genesis = genesis.clone();
+        tampered_genesis.time += 1;
+        let mut tampered_legacy = last_legacy.clone();
+        tampered_legacy.time += 1;
+        let mut tampered_dynafed = first_dynafed.clone();
+        tampered_dynafed.time += 1;
+        let mut skipped_height = first_dynafed.clone();
+        skipped_height.height += 1;
+
+        let cases = [
+            (
+                "tampered genesis",
+                &tampered_genesis,
+                &last_legacy,
+                &first_dynafed,
+                GenesisMismatch,
+            ),
+            (
+                "legacy as first dynafed",
+                &genesis,
+                &last_legacy,
+                &last_legacy,
+                NotActivationBoundary,
+            ),
+            (
+                "dynafed as last legacy",
+                &genesis,
+                &first_dynafed,
+                &first_dynafed,
+                NotActivationBoundary,
+            ),
+            (
+                "non-consecutive heights",
+                &genesis,
+                &last_legacy,
+                &skipped_height,
+                NotActivationBoundary,
+            ),
+            (
+                "tampered last legacy",
+                &genesis,
+                &tampered_legacy,
+                &first_dynafed,
+                UnlinkedHeaders,
+            ),
+            (
+                "tampered first dynafed",
+                &genesis,
+                &last_legacy,
+                &tampered_dynafed,
+                InvalidActivationSignature,
+            ),
+        ];
+        for (name, genesis, last_legacy, first_dynafed, expected) in cases {
+            let result = HeadersVerifier::new_custom(params, genesis, last_legacy, first_dynafed);
+            assert_eq!(result.err(), Some(expected), "{name}");
+        }
+    }
+
+    #[test]
+    fn test_verify_headers() {
+        use SpvError::*;
+
+        let verifier = HeadersVerifier::new_liquid().unwrap();
+        let genesis = genesis_block(&NetworkParams::liquidv1()).header;
+        let last_legacy = header(include_str!("headers/block_header_1_517_039.hex"));
+        let first_dynafed = header(include_str!("headers/block_header_1_517_040.hex"));
+
+        let other_genesis = genesis_block(&NetworkParams::liquidtestnet()).header;
+        let mut tampered_legacy = last_legacy.clone();
+        tampered_legacy.time += 1;
+        let mut legacy_after_activation = last_legacy.clone();
+        legacy_after_activation.height = first_dynafed.height;
+        let mut dynafed_before_activation = first_dynafed.clone();
+        dynafed_before_activation.height = last_legacy.height;
+        // The first epoch after the activation ends at 1_532_160 = 76 * 20160.
+        let mut last_covered = first_dynafed.clone();
+        last_covered.height = 1_532_159;
+        let mut first_not_covered = first_dynafed.clone();
+        first_not_covered.height = 1_532_160;
+
+        let cases = [
+            ("genesis", &genesis, Ok(())),
+            ("other genesis", &other_genesis, Err(GenesisMismatch)),
+            ("legacy", &last_legacy, Ok(())),
+            ("tampered legacy", &tampered_legacy, Err(InvalidSignature)),
+            (
+                "legacy after activation",
+                &legacy_after_activation,
+                Err(UnexpectedFormat),
+            ),
+            (
+                "dynafed before activation",
+                &dynafed_before_activation,
+                Err(UnexpectedFormat),
+            ),
+            ("first dynafed", &first_dynafed, Ok(())),
+            ("last covered height", &last_covered, Err(InvalidSignature)),
+            (
+                "first not covered height",
+                &first_not_covered,
+                Err(NotCovered),
+            ),
+        ];
+        for (name, header, expected) in cases {
+            assert_eq!(verifier.verify_header(header), expected, "{name}");
+        }
+    }
+}

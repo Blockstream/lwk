@@ -71,6 +71,7 @@ stages:
 
 .junit_mixin:
   artifacts:
+    when: always
     reports:
       junit: target/nextest/ci/junit.xml
 

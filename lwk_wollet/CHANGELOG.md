@@ -4,15 +4,15 @@
 
 * Breaking: `IssuanceDetails` fields are private, read them with the new getters; `asset_amount` and `token_amount` are replaced by `asset_satoshi()`, `token_satoshi()`, `asset_is_confidential()` and `token_is_confidential()`.
 * `Wollet::issuances()` unblinds confidential (re)issuance amounts made by Elements Core with the wallet SLIP77 master blinding key.
+* Add `ElectrumClientBuilder::socks5()` to connect to the Electrum server through a SOCKS5 proxy, e.g. Tor. The host of the server is resolved by the proxy, so `.onion` urls work.
+* Add `EsploraClientBuilder::proxy()` and `WaterfallsClientBuilder::proxy()` to send the requests through a proxy, e.g. Tor with `socks5h://127.0.0.1:9050`. Not available on wasm. Enables the `socks` feature of `reqwest`.
 
 ## 0.21.0
 
 * Breaking: `Amp2::new()` takes a `network` parameter.
 * Removed `Amp2::new_testnet()`, use `Amp2::new()`; also removed old AMP2 testnet consts.
 * Breaking: update the re-exported `age` crate to 0.12. Its `fl!` localization macro dependency emitted arguments in random order, making builds non-deterministic. See the [age 0.12 changelog](https://github.com/str4d/rage/blob/main/age/CHANGELOG.md) for API changes.
-* Add `EsploraClientBuilder::proxy()` and `WaterfallsClientBuilder::proxy()` to send the requests through a proxy, e.g. Tor with `socks5h://127.0.0.1:9050`. Not available on wasm. Enables the `socks` feature of `reqwest`.
 * Breaking: `AddressResult::new()` takes the full derivation path of the address, `None` if unknown, readable with the new `AddressResult::derivation_path()`.
-* Add `ElectrumClientBuilder::socks5()` to connect to the Electrum server through a SOCKS5 proxy, e.g. Tor. The host of the server is resolved by the proxy, so `.onion` urls work.
 
 ## 0.20.0
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* Added the `socks5` field to `ElectrumClientBuilder`, to connect to the Electrum server through a SOCKS5 proxy, e.g. Tor
+
 ## 0.21.0
 
 * Security: Kotlin Multiplatform: the JVM bindings load the native library bundled in the jar by its path. JNA looked `lwk` up in the system library paths first, which on macOS and Windows include the working directory, so a `liblwk` found there, or on `PATH` on Windows, was loaded instead and received every call.
@@ -23,7 +25,6 @@
 * Breaking: If a PSET has a non-default sighash, `Signer.sign()` and `SecretKey.sign()` now return an error. To sign with non-default sighashes, pass `SignOptions.allow_sighash_single_anyonecanpay()` or `SignOptions.dangerous_allow_any_sighash()` to `Signer.sign_with_options()` or `SecretKey.sign_with_options()`
 * Added `AddressResult::derivation_path()` and `Wollet::change()`
 * Deprecated `Issuance::is_confidential()`; added `Issuance::asset_is_confidential()` and `Issuance::token_is_confidential()`, use them instead.
-* Added the `socks5` field to `ElectrumClientBuilder`, to connect to the Electrum server through a SOCKS5 proxy, e.g. Tor
 
 ## 0.20.0
 

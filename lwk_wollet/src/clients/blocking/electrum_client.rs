@@ -6,7 +6,7 @@ use crate::History;
 
 use electrum_client::ScriptStatus;
 use electrum_client::{
-    AuthProvider, Client, ConfigBuilder, ElectrumApi, GetHistoryRes, GetMerkleRes,
+    AuthProvider, Client, ConfigBuilder, ElectrumApi, GetHistoryRes, GetMerkleRes, Socks5Config,
 };
 use elements::bitcoin::hashes::Hash as _;
 use elements::encode::deserialize as elements_deserialize;
@@ -190,6 +190,7 @@ fn is_auth_denied(error: &electrum_client::Error) -> bool {
 pub struct ElectrumClientBuilder {
     url: String,
     timeout: Option<Duration>,
+    socks5: Option<String>,
     token_provider: TokenProvider,
     allow_plaintext_with_token: bool,
 }
@@ -201,6 +202,7 @@ impl ElectrumClientBuilder {
         Self {
             url: url.to_string(),
             timeout: None,
+            socks5: None,
             token_provider: TokenProvider::None,
             allow_plaintext_with_token: false,
         }
@@ -209,6 +211,23 @@ impl ElectrumClientBuilder {
     /// Set the timeout for the Electrum client connection and requests.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
+        self
+    }
+
+    /// Connect to the Electrum server through a SOCKS5 proxy, e.g. `127.0.0.1:9050` for a
+    /// local Tor daemon.
+    ///
+    /// `proxy` is the `host:port` of the proxy, optionally prefixed with `socks5://`.
+    ///
+    /// The host of the Electrum server is sent to the proxy as it is written in the url and
+    /// resolved there, not locally: `.onion` urls work, and no DNS query for the server
+    /// leaves this machine.
+    ///
+    /// Only the Electrum connection goes through the proxy. With
+    /// [`TokenProvider::Blockstream`] the OAuth2 token is still fetched over a direct HTTPS
+    /// connection.
+    pub fn socks5(mut self, proxy: &str) -> Self {
+        self.socks5 = Some(proxy.to_string());
         self
     }
 
@@ -263,7 +282,12 @@ impl ElectrumClientBuilder {
             ));
         }
         let auth = token_provider_auth(&self.token_provider)?;
-        let client = url.build_client_inner(self.timeout, auth.provider, auth.retry)?;
+        let client = url.build_client_inner(
+            self.timeout,
+            self.socks5.as_deref(),
+            auth.provider,
+            auth.retry,
+        )?;
         let header = client.block_headers_subscribe_raw()?;
         let tip: BlockHeader = elements_deserialize(&header.header)?;
 
@@ -397,14 +421,16 @@ impl ElectrumUrl {
             options.timeout.map(|t| Duration::from_secs(t as u64)),
             None,
             None,
+            None,
         )
     }
 
-    /// Build an electrum-client [`Client`] from the url, timeout, authorization provider and
-    /// optional `retry` override (`None` keeps electrum-client's default).
+    /// Build an electrum-client [`Client`] from the url, timeout, SOCKS5 proxy, authorization
+    /// provider and optional `retry` override (`None` keeps electrum-client's default).
     pub(crate) fn build_client_inner(
         &self,
         timeout: Option<Duration>,
+        socks5: Option<&str>,
         auth_provider: Option<AuthProvider>,
         retry: Option<u8>,
     ) -> Result<Client, Error> {
@@ -417,6 +443,7 @@ impl ElectrumUrl {
         };
         let mut builder = builder
             .timeout(timeout)
+            .socks5(socks5.map(Socks5Config::new))
             .authorization_provider(auth_provider);
         if let Some(retry) = retry {
             builder = builder.retry(retry);

@@ -89,6 +89,10 @@ impl UpdatesPersister {
     }
 
     fn merge_updates(&self, next_index: usize) -> Result<usize, Error> {
+        if !self.updates_store.is_persisted() {
+            return Ok(next_index);
+        }
+
         match self.merge_threshold {
             Some(threshold) if threshold < next_index => (),
             _ => return Ok(next_index), // Not merging

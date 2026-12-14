@@ -226,3 +226,28 @@ fn test_sqlite_store() {
         .unwrap()
         .is_some());
 }
+
+#[test]
+fn test_fake_store() {
+    let env = TestEnvBuilder::from_env().with_electrum().build();
+
+    let network = Network::default_regtest();
+    let lbtc = *network.policy_asset();
+
+    let s = generate_signer();
+    let view_key = generate_view_key();
+    let d = format!("ct({view_key},elwpkh({}/*))", s.xpub());
+    let wd: WolletDescriptor = d.parse().unwrap();
+
+    let mut wollet = WolletBuilder::new(network, wd.clone())
+        .with_stores(Arc::new(FakeStore::new()))
+        .unwrap()
+        .build()
+        .unwrap();
+    let mut client = test_client_electrum(&env.electrum_url());
+
+    let address = wollet.address(None).unwrap();
+    let satoshi = 10_000;
+    let txid = env.elementsd_sendtoaddress(address.address(), satoshi, Some(lbtc));
+    wait_for_tx(&mut wollet, &mut client, &txid);
+}

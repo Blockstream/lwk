@@ -344,7 +344,8 @@ impl WolletBuilder {
     ///
     /// **Experimental**: This API may change without notice.
     ///
-    /// `None` disables merging (default behavior).
+    /// The default is `Some(1)`, which merges updates into a single one.
+    /// `None` disables merging.
     pub fn with_merge_threshold(&self, merge_threshold: Option<u32>) -> Result<(), LwkError> {
         let mut inner = self.inner.lock()?;
         let builder = inner.take().ok_or(LwkError::ObjectConsumed)?;

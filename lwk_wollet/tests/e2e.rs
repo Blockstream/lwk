@@ -4425,7 +4425,11 @@ fn test_merge_updates_e2e() {
     let desc = format!("ct({},elwpkh({}/*))", view_key, signer.xpub());
 
     let client = test_client_electrum(&env.electrum_url());
-    let mut wallet = TestWollet::new(client, &desc);
+    let opt = TestWolletOpt {
+        merge_threshold: Some(None),
+        ..Default::default()
+    };
+    let mut wallet = TestWollet::with_opt(client, &desc, &opt);
 
     let desc = wallet.wollet.wollet_descriptor();
     let path = wallet.path();
@@ -4465,6 +4469,7 @@ fn test_merge_updates_e2e() {
             let wollet = WolletBuilder::new(network, desc.clone())
                 .with_legacy_fs_store(&dir)
                 .unwrap()
+                .with_merge_threshold(None)
                 .build()
                 .unwrap();
 
@@ -4540,6 +4545,7 @@ fn test_merge_updates_e2e() {
             let wollet = WolletBuilder::new(network, desc.clone())
                 .with_legacy_fs_store(&dir)
                 .unwrap()
+                .with_merge_threshold(None)
                 .build()
                 .unwrap();
 

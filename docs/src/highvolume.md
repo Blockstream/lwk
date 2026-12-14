@@ -52,6 +52,7 @@ and you will have a single compacted update.
 However for large wallets, this might not be ideal.
 For them we have `WolletBuilder::with_merge_threshold()`.
 It allows to specify a threshold after which all updates are compacted into one.
+By default the threshold is 1, so updates are always merged into a single one.
 
 ## Waterfalls
 If your wallet consists in a large number of scriptpubkeys,

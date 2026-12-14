@@ -1566,7 +1566,7 @@ mod test {
     /// - UTXOs: 1 (change output)
     #[test]
     fn test_merge_updates() {
-        use lwk_common::MemoryStore;
+        use lwk_common::FileStore;
         use lwk_test_util::{
             update_merge_test_1, update_merge_test_2, update_merge_test_3,
             update_merge_test_descriptor,
@@ -1581,8 +1581,9 @@ mod test {
         let update2_bytes = update_merge_test_2();
         let update3_bytes = update_merge_test_3();
 
-        // Create a memory store and manually insert the updates
-        let store = Arc::new(MemoryStore::default());
+        // Create a store and manually insert the updates
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = Arc::new(FileStore::new(dir.path().to_path_buf()).unwrap());
         store
             .put(&update_key(0), &update1_bytes)
             .expect("Failed to store update 0");
@@ -1596,6 +1597,7 @@ mod test {
         // Build with merge_threshold=Some(2) (should trigger merge since we have 3 updates)
         let wollet = WolletBuilder::new(Network::default_regtest(), desc.clone())
             .with_updates_store(store.clone())
+            .set_encryption_updates_store(false)
             .with_merge_threshold(Some(2))
             .build()
             .expect("Failed to build wollet");

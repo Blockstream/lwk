@@ -191,14 +191,29 @@ test_features:
   stage: test
   needs: []
   extends: .base
+  services: [] # no docker needed
   # TODO: add -D warnings to RUSTFLAGS once feature-specific warnings are fixed.
   variables:
     RUSTFLAGS: "--cfg=web_sys_unstable_apis"
+  # Split by crate groups of similar duration; crates sharing dependencies
+  # stay together so each job reuses its own build.
+  parallel:
+    matrix:
+      - GROUP: bindings
+        PKGS: "-p lwk_bindings -p lwk_simplicity"
+      - GROUP: wallet
+        PKGS: "-p lwk_wollet -p lwk_signer -p lwk_jade -p lwk_ledger"
+      # Catch-all: crates added to the workspace are checked here.
+      - GROUP: rest
+        PKGS: >-
+          --workspace
+          --exclude lwk_bindings --exclude lwk_simplicity
+          --exclude lwk_wollet --exclude lwk_signer --exclude lwk_jade --exclude lwk_ledger
   script:
     # Check crates separately; dev-dependencies can mask missing features.
-    - cargo hack check --workspace --each-feature --no-dev-deps --keep-going
+    - cargo hack check $PKGS --each-feature --no-dev-deps --keep-going
     # Also compile feature-gated tests, examples and benches.
-    - cargo hack check --workspace --each-feature --all-targets --locked --keep-going
+    - cargo hack check $PKGS --each-feature --all-targets --locked --keep-going
 
 
 test_wollet:

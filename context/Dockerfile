@@ -40,6 +40,7 @@ RUN rustup component add rustfmt
 RUN rustup component add clippy
 RUN rustup component add llvm-tools-preview
 RUN rustup target add wasm32-unknown-unknown
+RUN rustup target add x86_64-pc-windows-msvc
 RUN rustup install nightly # for docs building
 
 RUN cargo install cargo-audit@0.22.0 --locked
@@ -47,6 +48,7 @@ RUN cargo install cargo-nextest@0.9.100 --locked
 RUN cargo install cargo-hack@0.6.46 --locked
 RUN cargo install grcov@0.10.5 --locked
 RUN cargo install just@1.53.0 --locked
+RUN cargo install cargo-xwin@0.23.1 --locked
 
 # we don't need this, but it downloads and cache most of our dependency tree
 RUN cargo install lwk_cli --locked

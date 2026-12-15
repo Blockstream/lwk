@@ -32,7 +32,7 @@ stages:
   - deploy
 
 .base:
-  image: ${CI_REGISTRY_IMAGE}/lwk-builder@sha256:bfffc3655c67a77457aefd4c244d9416c8145ead04139ec63930aa7343be6acd
+  image: ${CI_REGISTRY_IMAGE}/lwk-builder@sha256:2c5a984be06588a32f0bb8dc98f3e7e0f91c09289efa0433b4ecffe6caa7c465
   tags:
     - cloud
   retry:
@@ -186,6 +186,18 @@ test_clean:
   image: rust:1.91
   script:
     - cargo build
+
+windows_check:
+  stage: test
+  needs: []
+  extends: .base
+  services: []
+  variables:
+    XWIN_CRT_VERSION: "14.44.17.14"
+    XWIN_SDK_VERSION: "10.0.26100"
+  script:
+    - cargo xwin check --target x86_64-pc-windows-msvc --all-targets
+  allow_failure: true # TODO: remove once the workspace builds on Windows
 
 test_features:
   stage: test

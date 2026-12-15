@@ -27,6 +27,7 @@ fn test_txs_store() {
     let encrypt_txs_store = true;
 
     let err = WolletBuilder::new(network, wd.clone())
+        .with_merge_threshold(None)
         .with_txs_store(store.clone())
         .set_encryption_txs_store(encrypt_txs_store)
         .build()

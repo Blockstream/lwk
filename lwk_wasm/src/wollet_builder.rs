@@ -28,7 +28,8 @@ impl WolletBuilder {
     ///
     /// **Experimental**: This API may change without notice.
     ///
-    /// `None` disables merging (default behavior).
+    /// The default is `Some(1)`, which merges updates into a single one.
+    /// `None` disables merging.
     #[wasm_bindgen(js_name = withMergeThreshold)]
     pub fn with_merge_threshold(self, merge_threshold: Option<u32>) -> Self {
         self.inner

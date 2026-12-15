@@ -76,6 +76,7 @@ pub fn wait_for_tx_confirmation<S: BlockchainBackend>(
 pub struct TestWolletOpt {
     pub utxo_only: bool,
     pub network: Option<Network>,
+    pub merge_threshold: Option<Option<usize>>,
 }
 
 impl<C: BlockchainBackend> TestWollet<C> {
@@ -94,12 +95,15 @@ impl<C: BlockchainBackend> TestWollet<C> {
         };
 
         let desc: WolletDescriptor = descriptor.parse().unwrap();
-        let mut wollet = WolletBuilder::new(network, desc)
+        let mut b = WolletBuilder::new(network, desc)
             .with_legacy_fs_store(&db_root_dir)
             .unwrap()
-            .utxo_only(opt.utxo_only)
-            .build()
-            .unwrap();
+            .utxo_only(opt.utxo_only);
+        // if the caller wants a specific merge threshold set it, otherwise rely on the default
+        if let Some(merge_threshold) = opt.merge_threshold {
+            b = b.with_merge_threshold(merge_threshold);
+        }
+        let mut wollet = b.build().unwrap();
 
         sync(&mut wollet, &mut client);
 

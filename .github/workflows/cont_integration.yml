@@ -15,6 +15,11 @@ jobs:
       matrix:
         os: ["macos-15", "ubuntu-22.04", "windows-2022"]
     runs-on: ${{ matrix.os }}
+    env:
+      # v0 mangling shortens symbols: with the legacy one some chumsky symbols (used by
+      # simplicityhl) exceed the 64 KiB limit of MSVC 14.44 link.exe (LNK1318 in debug builds)
+      # https://github.com/rust-lang/compiler-team/issues/934
+      RUSTFLAGS: "--cfg=web_sys_unstable_apis -C symbol-mangling-version=v0"
     steps:
       - name: Checkout
         uses: actions/checkout@v6

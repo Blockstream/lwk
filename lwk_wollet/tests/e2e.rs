@@ -9,6 +9,7 @@ mod coin_selection;
 mod elements_wallet;
 mod fees;
 mod issuance;
+#[cfg(unix)] // Core Lightning doesn't run on Windows
 mod lightning;
 mod pegin;
 mod prune;

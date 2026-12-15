@@ -1,3 +1,4 @@
+#![cfg(unix)] // Core Lightning doesn't run on Windows
 use anyswap_sdk::client::HttpClient;
 use anyswap_sdk::types::SwapNetwork;
 use clightningrpc::lightningrpc::PayOptions;

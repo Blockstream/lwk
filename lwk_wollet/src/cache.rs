@@ -19,6 +19,11 @@ fn tx_key(txid: &Txid) -> String {
     format!("wollet:tx:{}", txid)
 }
 
+/// Height used to order txs. Unconfirmed txs (`None`) sort above any confirmed tx.
+fn height_sort_key(height: Option<Height>) -> Height {
+    height.unwrap_or(Height::MAX)
+}
+
 /// `Cache` is a cache of wallet data, like wallet transactions.
 /// It is fully reconstructable from the CT Descriptor and the blockchain.
 pub struct Cache {
@@ -329,6 +334,26 @@ impl Cache {
         self.sorted_txids = sorted;
     }
 
+    /// Outpoints spent by known txs at `min_key` or above.
+    ///
+    /// A spending tx cannot confirm before the tx it spends, so an output only needs
+    /// the txs at its height or above, including unconfirmed ones. `sorted_txids` is
+    /// descending by height with unconfirmed txs first, and must already match `heights`.
+    fn spent_by_known_txs(
+        &self,
+        min_key: Height,
+        txs: &[(Txid, Transaction)],
+    ) -> HashSet<OutPoint> {
+        self.sorted_txids
+            .iter()
+            .take_while(|txid| {
+                height_sort_key(self.heights.get(*txid).copied().flatten()) >= min_key
+            })
+            .filter_map(|txid| self.tx_as_fallback(txid, txs))
+            .flat_map(|tx| tx.input.into_iter().map(|i| i.previous_output))
+            .collect()
+    }
+
     fn update_unspent(
         &mut self,
         txid_height_new: &[(Txid, Option<u32>)],
@@ -357,7 +382,7 @@ impl Cache {
             .flat_map(|tx| tx.input.into_iter().map(|i| i.previous_output))
             .collect();
 
-        let inputs_to_restore: Vec<(OutPoint, Script)> = deleted_txids
+        let mut inputs_to_restore: Vec<(OutPoint, Script)> = deleted_txids
             .iter()
             // Merged updates can still carry the full transaction in `new_txs` even
             // when the resulting update marks its txid as deleted.
@@ -370,6 +395,24 @@ impl Cache {
             })
             .filter(|(_, script)| self.paths.contains_key(script))
             .collect();
+        // A deleted tx's inputs are unspent again unless another tx still in `heights`
+        // spends them. A fee-bump replacement is already known and its height did not
+        // change, so it is not in this update and `inputs_new` does not remove them.
+        // The creating tx is missing from `heights` when this same update deleted it;
+        // read every known tx then, so that spender is not skipped.
+        let min_key = inputs_to_restore
+            .iter()
+            .map(|(op, _)| {
+                self.heights
+                    .get(&op.txid)
+                    .copied()
+                    .map_or(Height::MIN, height_sort_key)
+            })
+            .min();
+        if let Some(min_key) = min_key {
+            let spent = self.spent_by_known_txs(min_key, new_txs);
+            inputs_to_restore.retain(|(op, _)| !spent.contains(op));
+        }
 
         // Add outputs of new txs
         self.unspent.extend(outputs_new);
@@ -639,5 +682,93 @@ mod tests {
             .unwrap();
 
         assert_eq!(live.all_txids(), restored.all_txids());
+    }
+
+    #[test]
+    fn test_deleted_tx_restores_input_spent_by_replacement() {
+        use crate::descriptor::Chain;
+        use elements::bitcoin::bip32::ChildNumber;
+        use elements::confidential::{AssetBlindingFactor, ValueBlindingFactor};
+        use elements::{AssetId, OutPoint, Script, Sequence, TxIn, TxOut, TxOutSecrets};
+
+        let script = Script::from(vec![0x51]);
+        // A pays one output to a wallet script.
+        let a = Transaction {
+            version: 2,
+            lock_time: elements::LockTime::ZERO,
+            input: vec![],
+            output: vec![TxOut {
+                script_pubkey: script.clone(),
+                ..Default::default()
+            }],
+        };
+        let a_txid = a.txid();
+        let a0 = OutPoint::new(a_txid, 0);
+        // B and its replacement B2 both spend A:0.
+        let spend = |sequence| Transaction {
+            version: 2,
+            lock_time: elements::LockTime::ZERO,
+            input: vec![TxIn {
+                previous_output: a0,
+                sequence: Sequence(sequence),
+                ..Default::default()
+            }],
+            output: vec![],
+        };
+        let b = spend(0xfffffffd);
+        let b2 = spend(0xfffffffe);
+        let (b_txid, b2_txid) = (b.txid(), b2.txid());
+
+        let mut cache = Cache::default();
+        cache
+            .paths
+            .insert(script.clone(), (Chain::External, ChildNumber::from(0)));
+        let secrets = TxOutSecrets::new(
+            AssetId::from_byte_array([1u8; 32]),
+            AssetBlindingFactor::zero(),
+            1000,
+            ValueBlindingFactor::zero(),
+        );
+        cache.extend_unblinded([(a0, secrets)]);
+
+        // Scan 1: A confirms. A:0 is unspent.
+        cache
+            .update(
+                &[(a_txid, Some(100))],
+                &[],
+                &[(a_txid, a)],
+                false,
+                vec![],
+                false,
+            )
+            .unwrap();
+        assert!(cache.unspent().contains_key(&a0));
+
+        // Scan 2: B is in the mempool and spends A:0.
+        cache
+            .update(&[(b_txid, None)], &[], &[(b_txid, b)], false, vec![], false)
+            .unwrap();
+        assert!(!cache.unspent().contains_key(&a0));
+
+        // B2 replaces B and is applied locally, as `Wollet::apply_transaction` does.
+        cache
+            .update(
+                &[(b2_txid, None)],
+                &[],
+                &[(b2_txid, b2)],
+                false,
+                vec![],
+                false,
+            )
+            .unwrap();
+        assert!(!cache.unspent().contains_key(&a0));
+
+        // Scan 3: B was replaced and is deleted. B2 is still unconfirmed, its height
+        // did not change, so it is not in the update.
+        cache
+            .update(&[], &[b_txid], &[], false, vec![], false)
+            .unwrap();
+        // A:0 stays spent: B2 still spends it.
+        assert!(!cache.unspent().contains_key(&a0));
     }
 }

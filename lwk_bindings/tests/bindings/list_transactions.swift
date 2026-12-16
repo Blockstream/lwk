@@ -1,11 +1,10 @@
 import lwk
 
 let mnemonic = try Mnemonic(s: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about")
-let network = Network.testnet()
+let node = LwkTestEnv() // launch electrs and elementsd
+let network = Network.regtestDefault()
 
-assert("\(network)" == "LiquidTestnet", "wrong network")
-
-let client = try network.defaultElectrumClient()
+let client = try ElectrumClient.fromUrl(electrumUrl: node.electrumUrl())
 
 let signer = try Signer(mnemonic: mnemonic, network: network)
 let desc = try signer.wpkhSlip77Descriptor()
@@ -14,8 +13,10 @@ assert("\(desc)" == "ct(slip77(9c8e4f05c7711a98c838be228bcb84924d4570ca53f35fa1c
 
 let w = try Wollet(network: network, descriptor: desc, datadir: nil)
 
-let update = try client.fullScan(wollet: w)
-try w.applyUpdate(update: update!)
+// Receive some funds
+let address = try w.address(index: nil).address()
+let txid = node.sendToAddress(address: address, satoshi: 100000, asset: nil)
+_ = try w.waitForTx(txid: txid, client: client)
 
 let txs = try w.transactions()
-assert(!txs.isEmpty, "no transactions")
+assert(txs.count == 1, "wrong number of transactions")

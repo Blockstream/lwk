@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+* Fix `Wollet::utxos()` returning an output that a known replacement still spends, after a scan deletes the replaced transaction. The output could be selected again and the broadcast failed with `bad-txns-inputs-missingorspent`.
 * `Wollet` default `merge_threshold` is now `Some(1)` (was `None`): now by default `Wollet`'s `Update`s are merged into a single one. To support this, `WolletBuilder`'s default (unconfigured) updates store changed from `FakeStore` to `MemoryStore`.
 * Breaking: `IssuanceDetails` fields are private, read them with the new getters; `asset_amount` and `token_amount` are replaced by `asset_satoshi()`, `token_satoshi()`, `asset_is_confidential()` and `token_is_confidential()`.
 * `Wollet::issuances()` unblinds confidential (re)issuance amounts made by Elements Core with the wallet SLIP77 master blinding key.

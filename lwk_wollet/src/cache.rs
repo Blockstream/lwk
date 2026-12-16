@@ -385,27 +385,27 @@ impl Cache {
 
     fn update_unspent_from_snapshot(
         &mut self,
-        unspent: Vec<(OutPoint, Script)>,
+        unspent: &[(OutPoint, Script)],
         txs: &[(Txid, Transaction)],
     ) {
         let unspent = unspent
-            .into_iter()
+            .iter()
             // As in `update_unspent`, an output that cannot be unblinded (e.g. sent to a wallet
             // script with another blinding key) is not a wallet utxo.
             .filter(|(op, _)| self.unblinded.contains_key(op))
             .filter_map(|(op, script)| {
                 self.unspent
-                    .get(&op)
+                    .get(op)
                     .cloned()
                     .or_else(|| {
                         if script.is_empty() {
                             None
                         } else {
-                            Some(script)
+                            Some(script.clone())
                         }
                     })
-                    .or_else(|| self.outpoint_script(&op, txs))
-                    .map(|script| (op, script))
+                    .or_else(|| self.outpoint_script(op, txs))
+                    .map(|script| (*op, script))
             })
             .collect();
         self.unspent = unspent;
@@ -508,7 +508,7 @@ impl Cache {
         deleted_txids: &[Txid],
         txs: &[(Txid, Transaction)],
         utxo_only: bool,
-        unspent: Vec<(OutPoint, Script)>,
+        unspent: &[(OutPoint, Script)],
         use_unspent_snapshot: bool,
     ) -> Result<(), Error> {
         // TODO: cleanup this functions
@@ -623,10 +623,9 @@ mod tests {
         };
         let txid = tx.txid();
         let mut live = Cache::default();
-        live.update(&[(txid, None)], &[], &[(txid, tx)], false, vec![], false)
+        live.update(&[(txid, None)], &[], &[(txid, tx)], false, &[], false)
             .unwrap();
-        live.update(&[], &[txid], &[], false, vec![], false)
-            .unwrap();
+        live.update(&[], &[txid], &[], false, &[], false).unwrap();
 
         assert!(live.all_txids().contains(&txid));
 
@@ -635,7 +634,7 @@ mod tests {
         // so restoring the authoritative v5 snapshot must reconstruct its txid.
         let mut restored = Cache::default();
         restored
-            .update(&[], &[txid], &[], false, vec![], true)
+            .update(&[], &[txid], &[], false, &[], true)
             .unwrap();
 
         assert_eq!(live.all_txids(), restored.all_txids());

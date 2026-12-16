@@ -410,7 +410,7 @@ impl Wollet {
     pub(crate) fn restore_updates(&mut self) -> Result<(), Error> {
         for i in 0.. {
             if let Some(update) = self.updates_persister.get_update(i)? {
-                self.apply_update_inner(update)?;
+                self.apply_update_inner(&update)?;
             } else {
                 let mut next_update_index = self.updates_persister.next_update_index()?;
                 *next_update_index = self.updates_persister.merge_updates(i)?;
@@ -486,7 +486,7 @@ impl Wollet {
             last_unused: self.last_unused(),
         };
 
-        self.apply_update_inner(update.clone())?;
+        self.apply_update_inner(&update)?;
         if !skip_persist {
             self.persist_update(update)?;
         }
@@ -509,19 +509,17 @@ impl Wollet {
     /// will cause this function to return a [`Error::UpdateOnDifferentStatus`].
     /// Callers should either avoid applying updates and transactions, or they can catch the error and wait for a new full scan to be completed and applied.
     pub fn apply_update(&mut self, update: Update) -> Result<(), Error> {
-        self.apply_update_inner(update.clone())?;
+        self.apply_update_inner(&update)?;
         self.persist_update(update)
     }
 
     /// Same as [`Wollet::apply_update()`] but only apply the update in memory, without persisting it.
     #[deprecated(since = "0.17.0", note = "please use `apply_update`")]
     pub fn apply_update_no_persist(&mut self, update: Update) -> Result<(), Error> {
-        self.apply_update_inner(update)
+        self.apply_update_inner(&update)
     }
 
-    fn apply_update_inner(&mut self, update: Update) -> Result<(), Error> {
-        // TODO should accept &Update
-
+    fn apply_update_inner(&mut self, update: &Update) -> Result<(), Error> {
         if update.wollet_status != 0 {
             // wollet status 0 means the update has been created before saving the status (v0) and we can't check
             if self.wollet_status() != update.wollet_status {
@@ -548,9 +546,9 @@ impl Wollet {
         } = update;
 
         let scripts_with_blinding_pubkey =
-            compute_blinding_pubkey_if_missing(scripts_with_blinding_pubkey, descriptor)?;
+            compute_blinding_pubkey_if_missing(scripts_with_blinding_pubkey, &descriptor)?;
 
-        if tip != default_blockheader() && tip.height + 1 < cache.tip.0 {
+        if *tip != default_blockheader() && tip.height + 1 < cache.tip.0 {
             // Checking we are not applying an old update while giving enough space for a single block reorg
             return Err(Error::UpdateHeightTooOld {
                 update_tip_height: tip.height,
@@ -562,11 +560,11 @@ impl Wollet {
             return Err(Error::TxidMismatch);
         }
 
-        if tip != default_blockheader() {
+        if *tip != default_blockheader() {
             cache.tip = (tip.height, tip.block_hash());
         }
 
-        cache.extend_unblinded(new_txs.unblinds);
+        cache.extend_unblinded(new_txs.unblinds.iter().copied());
         cache.scripts.extend(
             scripts_with_blinding_pubkey
                 .clone()
@@ -581,15 +579,15 @@ impl Wollet {
         );
         // TODO: migrate all cache mutation to this function
         cache.update(
-            &txid_height_new,
-            &txid_height_delete,
+            txid_height_new,
+            txid_height_delete,
             &new_txs.txs,
             utxo_only,
             unspent,
-            version >= 5,
+            *version >= 5,
         )?;
-        cache.timestamps.extend(timestamps);
-        if version >= 4 {
+        cache.timestamps.extend(timestamps.iter().copied());
+        if *version >= 4 {
             cache
                 .last_unused_external
                 .fetch_max(last_unused.external, atomic::Ordering::Relaxed);
@@ -604,8 +602,8 @@ impl Wollet {
             // addresses so those addresses are not reused. This matters for merged updates where
             // phantom txids are removed from txid_height_new but still appear in txid_height_delete.
             let txids_for_last_used: Vec<Txid> = txid_height_new
-                .into_iter()
-                .map(|(t, _)| t)
+                .iter()
+                .map(|(t, _)| *t)
                 .chain(txid_height_delete.iter().copied())
                 .collect();
             for txid in txids_for_last_used {
@@ -695,22 +693,17 @@ impl Wollet {
 
 #[allow(clippy::type_complexity)]
 fn compute_blinding_pubkey_if_missing(
-    scripts_with_blinding_pubkey: Vec<(
-        Chain,
-        ChildNumber,
-        Script,
-        Option<elements::secp256k1_zkp::PublicKey>,
-    )>,
-    wollet_descriptor: WolletDescriptor,
+    scripts_with_blinding_pubkey: &[(Chain, ChildNumber, Script, Option<BlindingPublicKey>)],
+    wollet_descriptor: &WolletDescriptor,
 ) -> Result<Vec<(Chain, ChildNumber, Script, Option<BlindingPublicKey>)>, Error> {
     let mut result = Vec::with_capacity(scripts_with_blinding_pubkey.len());
 
     for (chain, child_number, script_pubkey, maybe_blinding_pubkey) in scripts_with_blinding_pubkey
     {
         let blinding_pubkey = match maybe_blinding_pubkey {
-            Some(pubkey) => Some(pubkey),
+            Some(pubkey) => Some(*pubkey),
             None => {
-                match wollet_descriptor.ct_definite_descriptor(chain, child_number.into()) {
+                match wollet_descriptor.ct_definite_descriptor(*chain, (*child_number).into()) {
                     Ok(desc) => {
                         // TODO: derive the blinding pubkey from the descriptor blinding key and scriptpubkey
                         //       (needs function in elements-miniscript)
@@ -727,7 +720,12 @@ fn compute_blinding_pubkey_if_missing(
                 }
             }
         };
-        result.push((chain, child_number, script_pubkey, blinding_pubkey));
+        result.push((
+            *chain,
+            *child_number,
+            script_pubkey.clone(),
+            blinding_pubkey,
+        ));
     }
 
     Ok(result)

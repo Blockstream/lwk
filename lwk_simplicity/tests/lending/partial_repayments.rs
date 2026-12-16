@@ -7,7 +7,6 @@ async fn test_partial_repayment_flow() {
 
     let principal = env.principal;
     let collateral = env.collateral;
-    let protocol_fee_keeper_asset_id = env.protocol_fee_keeper_asset_id;
 
     // Prepare borrower factory
     let prepared = env
@@ -29,7 +28,6 @@ async fn test_partial_repayment_flow() {
         collateral_amount: 200_000,
         loan_expiration_time: env.env.elementsd_height() as u32 + 60,
         principal_interest_rate: 2_000,
-        protocol_fee_keeper_asset_id,
     };
 
     let create = env
@@ -46,7 +44,6 @@ async fn test_partial_repayment_flow() {
         .lender_session
         .accept_offer(AcceptOfferDetails {
             pending_offer_creation_txid: creation_txid,
-            protocol_fee_keeper_asset_id,
         })
         .unwrap();
     let acceptance_txid = env.complete_lender(accept.into_inner());
@@ -57,10 +54,7 @@ async fn test_partial_repayment_flow() {
     // Claim the principal so the borrower can repay it
     let claim = env
         .borrower_session
-        .claim_principal(ClaimPrincipalDetails {
-            acceptance_txid,
-            protocol_fee_keeper_asset_id,
-        })
+        .claim_principal(ClaimPrincipalDetails { acceptance_txid })
         .unwrap();
     env.complete_borrower(claim.into_inner());
 
@@ -80,12 +74,8 @@ async fn test_partial_repayment_flow() {
     assert!(env
         .borrower_session
         .fully_repay_loan(RepaymentDetails {
-            active_covenant_outpoint: lwk_wollet::elements::OutPoint {
-                txid: acceptance_txid,
-                vout: 0,
-            },
+            covenant_txid: acceptance_txid,
             current_debt: TOTAL_DEBT + 1,
-            protocol_fee_keeper_asset_id,
         })
         .is_err());
 
@@ -94,13 +84,9 @@ async fn test_partial_repayment_flow() {
     let partial = env
         .borrower_session
         .partially_repay_loan(PartialRepaymentDetails {
-            active_covenant_outpoint: lwk_wollet::elements::OutPoint {
-                txid: acceptance_txid,
-                vout: 0,
-            },
+            covenant_txid: acceptance_txid,
             current_debt: TOTAL_DEBT,
             amount_to_repay: 500,
-            protocol_fee_keeper_asset_id,
         })
         .unwrap();
     let partial_1_txid = env.complete_borrower(partial.into_inner());
@@ -110,13 +96,9 @@ async fn test_partial_repayment_flow() {
     let partial = env
         .borrower_session
         .partially_repay_loan(PartialRepaymentDetails {
-            active_covenant_outpoint: lwk_wollet::elements::OutPoint {
-                txid: partial_1_txid,
-                vout: 1,
-            },
+            covenant_txid: partial_1_txid,
             current_debt: TOTAL_DEBT - 500,
             amount_to_repay: 1_500,
-            protocol_fee_keeper_asset_id,
         })
         .unwrap();
     let partial_2_txid = env.complete_borrower(partial.into_inner());
@@ -125,29 +107,19 @@ async fn test_partial_repayment_flow() {
     let partial = env
         .borrower_session
         .partially_repay_loan(PartialRepaymentDetails {
-            active_covenant_outpoint: lwk_wollet::elements::OutPoint {
-                txid: partial_2_txid,
-                vout: 1,
-            },
+            covenant_txid: partial_2_txid,
             current_debt: 10_000,
             amount_to_repay: 6_000,
-            protocol_fee_keeper_asset_id,
         })
         .unwrap();
     let partial_3_txid = env.complete_borrower(partial.into_inner());
 
-    let covenant_outpoint = lwk_wollet::elements::OutPoint {
-        txid: partial_3_txid,
-        vout: 1,
-    };
-
     // Repaying the whole remaining debt through `partially_repay_loan` is rejected: that is a
     // full repayment and must go through `fully_repay_loan`.
     let mut details = PartialRepaymentDetails {
-        active_covenant_outpoint: covenant_outpoint,
+        covenant_txid: partial_3_txid,
         current_debt: 4_000,
         amount_to_repay: 4_000,
-        protocol_fee_keeper_asset_id,
     };
     assert!(env
         .borrower_session
@@ -165,9 +137,8 @@ async fn test_partial_repayment_flow() {
 
     // A wrong `current_debt` does not match the on-chain covenant script and is rejected.
     let mut repayment = RepaymentDetails {
-        active_covenant_outpoint: covenant_outpoint,
+        covenant_txid: partial_3_txid,
         current_debt: 4_001,
-        protocol_fee_keeper_asset_id,
     };
     assert!(env
         .borrower_session
@@ -186,10 +157,8 @@ async fn test_partial_repayment_flow() {
     let claim_repayment = env
         .lender_session
         .lender_final_claim(ClaimRepaymentDetails {
-            lending_creation_txid: creation_txid,
             repayment_txid,
             last_debt: 4_000,
-            protocol_fee_keeper_asset_id,
         })
         .unwrap();
     env.complete_lender(claim_repayment.into_inner());

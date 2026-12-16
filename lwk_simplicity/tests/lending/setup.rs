@@ -87,7 +87,11 @@ impl LendingSessionTest {
         // Issue assets
         let collateral = env.elementsd_issueasset(1_000_000);
         let principal = env.elementsd_issueasset(1_000_000);
-        // this is separate NFT for protocol fee keeper (service/indexer maintainer)
+
+        // Asset ID of the indexer maintainer, which serves as authentication.
+        // Some percentage of the repaid principal (right now it is 10%) would be locked
+        // in the simplicity covenant, which can be unlocked only with this asset ID.
+        // Without that, the indexer wouldn't see an offer.
         let protocol_fee_keeper_asset_id = PROTOCOL_FEE_KEEPER_ASSET_ID;
 
         // Fund borrower with L-BTC and collateral asset
@@ -114,6 +118,7 @@ impl LendingSessionTest {
         let mut borrower_session = LendingSession::builder(network, borrower_wd.clone())
             .set_indexer_url(indexer_client.base_url().into())
             .set_electrum_client(client)
+            .set_protocol_fee_keeper_asset_id(protocol_fee_keeper_asset_id)
             .build()
             .unwrap();
 
@@ -124,6 +129,7 @@ impl LendingSessionTest {
         let lender_session = LendingSession::builder(network, lender_wd)
             .set_indexer_url(indexer_client.base_url().into())
             .set_electrum_client(client)
+            .set_protocol_fee_keeper_asset_id(protocol_fee_keeper_asset_id)
             .build()
             .unwrap();
 

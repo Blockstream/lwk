@@ -12,9 +12,12 @@ use lwk_wollet::{
 
 use rand::thread_rng;
 
-use simplex::transaction::{
-    partial_input::IssuanceInput, FinalTransaction, PartialInput, PartialOutput, RequiredSignature,
-    UTXO,
+use simplex::{
+    provider::SimplicityNetwork,
+    transaction::{
+        partial_input::IssuanceInput, FinalTransaction, PartialInput, PartialOutput,
+        RequiredSignature, UTXO,
+    },
 };
 
 use lending_contracts::programs::{
@@ -47,20 +50,19 @@ struct RepaymentState {
 }
 
 pub struct LendingSession {
-    network: Network,
+    network: SimplicityNetwork,
     indexer_url: String,
     wollet: Wollet,
     client: AnyClient,
     fee_rate: f32,
+
+    policy_asset: AssetId,
+    protocol_fee_keeper_asset_id: AssetId,
 }
 
 impl LendingSession {
     pub fn builder(network: Network, descriptor: WolletDescriptor) -> LendingSessionBuilder {
         LendingSessionBuilder::new(network, descriptor)
-    }
-
-    pub fn network(&self) -> Network {
-        self.network
     }
 
     pub fn indexer_url(&self) -> &str {
@@ -77,14 +79,12 @@ impl LendingSession {
         const ISSUANCE_FACTORY_AMOUNT: u64 = 1;
         const FEE_ESTIMATE: u64 = 250;
 
-        let policy_asset = *self.network.policy_asset();
-
-        let funding_utxo = self.get_utxo(policy_asset, FEE_ESTIMATE, &[])?;
+        let funding_utxo = self.get_utxo(self.policy_asset, FEE_ESTIMATE, &[])?;
 
         let parameters = IssuanceFactoryParameters {
             issuing_utxos_count: 2,
             reissuance_flags: 0,
-            network: to_simplicity_network(self.network),
+            network: self.network,
         };
         let issuance_factory = IssuanceFactory::new(parameters);
 
@@ -142,12 +142,10 @@ impl LendingSession {
         const NFT_AMOUNT: u64 = 1;
         const FEE_ESTIMATE: u64 = 250;
 
-        let policy_asset = *self.network.policy_asset();
-
         let issuance_factory_params = IssuanceFactoryParameters {
             issuing_utxos_count: 2,
             reissuance_flags: 0,
-            network: to_simplicity_network(self.network),
+            network: self.network,
         };
 
         let factory_creation_tx = self.get_transaction(&factory.created_at_txid)?;
@@ -201,7 +199,7 @@ impl LendingSession {
             self.get_utxo(details.collateral_asset_id, details.collateral_amount, &[])?;
 
         let fee_funding_utxo =
-            self.get_utxo(policy_asset, FEE_ESTIMATE, &[collateral_utxo.outpoint])?;
+            self.get_utxo(self.policy_asset, FEE_ESTIMATE, &[collateral_utxo.outpoint])?;
 
         // Use shared entropy for both NFTs
         let nfts_entropy = get_random_seed();
@@ -267,14 +265,14 @@ impl LendingSession {
             principal_asset_id: details.principal_asset_id,
             borrower_nft_asset_id: borrower_nft_details.asset_id,
             lender_nft_asset_id: lender_nft_details.asset_id,
-            protocol_fee_keeper_asset_id: details.protocol_fee_keeper_asset_id,
+            protocol_fee_keeper_asset_id: self.protocol_fee_keeper_asset_id,
             offer_parameters: OfferParameters {
                 collateral_amount: details.collateral_amount,
                 principal_amount: details.principal_amount,
                 loan_expiration_time: details.loan_expiration_time,
                 principal_interest_rate: details.principal_interest_rate,
             },
-            network: to_simplicity_network(self.network),
+            network: self.network,
         };
         let lending_offer = LendingOffer::new_pending(lending_offer_params);
 
@@ -318,15 +316,9 @@ impl LendingSession {
     ) -> Result<RepayOfferTransaction, LendingError> {
         const FEE_ESTIMATE: u64 = 250;
 
-        let policy_asset = *self.network.policy_asset();
-
         let current_debt = details.current_debt;
 
-        let state = self.reconstruct_repayment_state(
-            details.active_covenant_outpoint,
-            current_debt,
-            details.protocol_fee_keeper_asset_id,
-        )?;
+        let state = self.reconstruct_repayment_state(details.covenant_txid, current_debt)?;
         let offer_params = state.offer_params;
 
         let borrower_nft_utxo =
@@ -339,7 +331,7 @@ impl LendingSession {
         )?;
 
         let fee_funding_utxo = self.get_utxo(
-            policy_asset,
+            self.policy_asset,
             FEE_ESTIMATE,
             &[borrower_nft_utxo.outpoint, principal_utxo.outpoint],
         )?;
@@ -426,8 +418,6 @@ impl LendingSession {
         const FEE_ESTIMATE: u64 = 250;
         const NFT_AMOUNT: u64 = 1;
 
-        let policy_asset = *self.network.policy_asset();
-
         let current_debt = details.current_debt;
 
         if details.amount_to_repay == 0 || details.amount_to_repay >= current_debt {
@@ -439,11 +429,7 @@ impl LendingSession {
 
         let debt_after = current_debt - details.amount_to_repay;
 
-        let state = self.reconstruct_repayment_state(
-            details.active_covenant_outpoint,
-            current_debt,
-            details.protocol_fee_keeper_asset_id,
-        )?;
+        let state = self.reconstruct_repayment_state(details.covenant_txid, current_debt)?;
         let offer_params = state.offer_params;
 
         // Find borrower NFT and principal UTXOs via wollet
@@ -456,7 +442,7 @@ impl LendingSession {
         )?;
         // Select a UTXO for a fee
         let fee_funding_utxo = self.get_utxo(
-            policy_asset,
+            self.policy_asset,
             FEE_ESTIMATE,
             &[borrower_nft_utxo.outpoint, principal_utxo.outpoint],
         )?;
@@ -563,16 +549,13 @@ impl LendingSession {
         const PENDING_COVENANT_VOUT: usize = 5;
         const LENDER_NFT_VOUT: usize = 3;
 
-        let policy_asset = *self.network.policy_asset();
-        let simplex_network = to_simplicity_network(self.network);
-
         let creation_tx = self.get_transaction(&details.creation_txid)?;
         let (factory_auth_tx, factory_tx) = self.extract_auth_and_factory_tx(&creation_tx)?;
 
         let offer = parse_and_verify_lending_offer(
             &creation_tx,
-            details.protocol_fee_keeper_asset_id,
-            simplex_network,
+            self.protocol_fee_keeper_asset_id,
+            self.network,
             &factory_auth_tx,
             &factory_tx,
         )?;
@@ -615,8 +598,11 @@ impl LendingSession {
         let borrower_nft_utxo =
             self.get_explicit_utxo(offer_params.borrower_nft_asset_id, 1, &[])?;
 
-        let fee_funding_utxo =
-            self.get_utxo(policy_asset, FEE_ESTIMATE, &[borrower_nft_utxo.outpoint])?;
+        let fee_funding_utxo = self.get_utxo(
+            self.policy_asset,
+            FEE_ESTIMATE,
+            &[borrower_nft_utxo.outpoint],
+        )?;
 
         let mut ft = FinalTransaction::new();
 
@@ -662,9 +648,6 @@ impl LendingSession {
         const LENDER_NFT_VOUT: usize = 3;
         const COVENANT_VOUT: usize = 5;
 
-        let policy_asset = *self.network.policy_asset();
-        let simplex_network = to_simplicity_network(self.network);
-
         // Fetch the pending offer creation transaction
         let creation_tx = self.get_transaction(&details.pending_offer_creation_txid)?;
         let (factory_auth_tx, factory_tx) = self.extract_auth_and_factory_tx(&creation_tx)?;
@@ -672,8 +655,8 @@ impl LendingSession {
         // Reconstruct the LendingOffer from the creation transaction
         let mut offer = parse_and_verify_lending_offer(
             &creation_tx,
-            details.protocol_fee_keeper_asset_id,
-            simplex_network,
+            self.protocol_fee_keeper_asset_id,
+            self.network,
             &factory_auth_tx,
             &factory_tx,
         )?;
@@ -726,7 +709,7 @@ impl LendingSession {
         // Select a UTXO for a fee
         // TODO: don't select if collateral_asset_id == policy_asset
         let fee_funding_utxo =
-            self.get_utxo(policy_asset, FEE_ESTIMATE, &[principal_utxo.outpoint])?;
+            self.get_utxo(self.policy_asset, FEE_ESTIMATE, &[principal_utxo.outpoint])?;
 
         // Build transaction
         let mut ft = FinalTransaction::new();
@@ -796,9 +779,6 @@ impl LendingSession {
 
         const FEE_ESTIMATE: u64 = 250;
 
-        let policy_asset = *self.network.policy_asset();
-        let simplex_network = to_simplicity_network(self.network);
-
         let acceptance_tx = self.get_transaction(&details.acceptance_txid)?;
 
         let creation_txid = acceptance_tx
@@ -814,8 +794,8 @@ impl LendingSession {
         let offer = parse_and_verify_offer_acceptance(
             &acceptance_tx,
             &creation_tx,
-            details.protocol_fee_keeper_asset_id,
-            simplex_network,
+            self.protocol_fee_keeper_asset_id,
+            self.network,
             &factory_auth_tx,
             &factory_tx,
         )?;
@@ -840,14 +820,17 @@ impl LendingSession {
             asset_id: offer_params.borrower_nft_asset_id,
             asset_amount: 1,
             with_asset_burn: false,
-            network: simplex_network,
+            network: self.network,
         });
 
         let borrower_nft_utxo =
             self.get_explicit_utxo(offer_params.borrower_nft_asset_id, 1, &[])?;
 
-        let fee_funding_utxo =
-            self.get_utxo(policy_asset, FEE_ESTIMATE, &[borrower_nft_utxo.outpoint])?;
+        let fee_funding_utxo = self.get_utxo(
+            self.policy_asset,
+            FEE_ESTIMATE,
+            &[borrower_nft_utxo.outpoint],
+        )?;
 
         let mut ft = FinalTransaction::new();
 
@@ -907,9 +890,6 @@ impl LendingSession {
         const LENDER_NFT_BURN_OUTPUT_INDEX: u32 = 0;
         const LENDER_VAULT_VOUT: u32 = 1;
 
-        let policy_asset = *self.network.policy_asset();
-        let simplex_network = to_simplicity_network(self.network);
-
         // Fetch the repayment and the transaction containing the active covenant it spends.
         let repayment_tx = self.get_transaction(&details.repayment_txid)?;
         let covenant_outpoint = repayment_tx
@@ -921,7 +901,13 @@ impl LendingSession {
         let acceptance_tx = self.find_acceptance_tx(covenant_outpoint)?;
 
         // Verify the offer parameters and the repayment transaction input-by-input.
-        let creation_tx = self.get_transaction(&details.lending_creation_txid)?;
+        let creation_txid = acceptance_tx
+            .input
+            .first()
+            .ok_or_else(|| LendingError::Generic("acceptance tx has no inputs".into()))?
+            .previous_output
+            .txid;
+        let creation_tx = self.get_transaction(&creation_txid)?;
         let (factory_auth_tx, factory_tx) = self.extract_auth_and_factory_tx(&creation_tx)?;
         let offer = parse_and_verify_offer_repayment(
             &repayment_tx,
@@ -931,8 +917,8 @@ impl LendingSession {
             details.last_debt,
             &acceptance_tx,
             &creation_tx,
-            details.protocol_fee_keeper_asset_id,
-            simplex_network,
+            self.protocol_fee_keeper_asset_id,
+            self.network,
             &factory_auth_tx,
             &factory_tx,
         )?;
@@ -972,7 +958,7 @@ impl LendingSession {
         let lender_nft_utxo = self.get_explicit_utxo(offer_params.lender_nft_asset_id, 1, &[])?;
 
         let fee_funding_utxo =
-            self.get_utxo(policy_asset, FEE_ESTIMATE, &[lender_nft_utxo.outpoint])?;
+            self.get_utxo(self.policy_asset, FEE_ESTIMATE, &[lender_nft_utxo.outpoint])?;
 
         let mut ft = FinalTransaction::new();
 
@@ -1028,17 +1014,7 @@ impl LendingSession {
         const FEE_ESTIMATE: u64 = 250;
         const ACTIVE_COVENANT_VOUT: u32 = 0;
 
-        if details.active_covenant_outpoint.vout != ACTIVE_COVENANT_VOUT {
-            return Err(LendingError::Generic(format!(
-                "active covenant outpoint must reference output {ACTIVE_COVENANT_VOUT}, got {}",
-                details.active_covenant_outpoint.vout
-            )));
-        }
-
-        let policy_asset = *self.network.policy_asset();
-        let simplex_network = to_simplicity_network(self.network);
-
-        let acceptance_tx = self.get_transaction(&details.active_covenant_outpoint.txid)?;
+        let acceptance_tx = self.get_transaction(&details.acceptance_txid)?;
 
         let creation_txid = acceptance_tx
             .input
@@ -1053,8 +1029,8 @@ impl LendingSession {
         let offer = parse_and_verify_offer_acceptance(
             &acceptance_tx,
             &creation_tx,
-            details.protocol_fee_keeper_asset_id,
-            simplex_network,
+            self.protocol_fee_keeper_asset_id,
+            self.network,
             &factory_auth_tx,
             &factory_tx,
         )?;
@@ -1078,7 +1054,10 @@ impl LendingSession {
             .clone();
 
         let active_offer_utxo = UTXO {
-            outpoint: details.active_covenant_outpoint,
+            outpoint: OutPoint {
+                txid: details.acceptance_txid,
+                vout: ACTIVE_COVENANT_VOUT,
+            },
             txout: covenant_txout.clone(),
             secrets: None,
         };
@@ -1086,7 +1065,7 @@ impl LendingSession {
         let lender_nft_utxo = self.get_explicit_utxo(offer_params.lender_nft_asset_id, 1, &[])?;
 
         let fee_funding_utxo =
-            self.get_utxo(policy_asset, FEE_ESTIMATE, &[lender_nft_utxo.outpoint])?;
+            self.get_utxo(self.policy_asset, FEE_ESTIMATE, &[lender_nft_utxo.outpoint])?;
 
         let mut ft = FinalTransaction::new();
 
@@ -1166,7 +1145,6 @@ impl LendingSession {
         ft: &FinalTransaction,
         pset: &mut PartiallySignedTransaction,
     ) -> Result<(), LendingError> {
-        let simplex_network = to_simplicity_network(self.network);
         for (index, final_input) in ft.inputs().iter().enumerate() {
             let Some(program_input) = &final_input.program_input else {
                 continue;
@@ -1176,7 +1154,7 @@ impl LendingSession {
 
             let pruned_witness = program_input
                 .program
-                .finalize(pset, &witness_values, index, &simplex_network)
+                .finalize(pset, &witness_values, index, &self.network)
                 .map_err(|e| LendingError::Generic(format!("program finalization error: {e}")))?;
 
             pset.inputs_mut()[index].final_script_witness = Some(pruned_witness.into());
@@ -1272,9 +1250,6 @@ impl LendingSession {
     ///
     /// Returns the computed fee in satoshis, or an error if funds are insufficient.
     fn add_fee(&self, ft: &mut FinalTransaction) -> Result<u64, LendingError> {
-        let simplex_network = to_simplicity_network(self.network);
-        let policy_asset = *self.network.policy_asset();
-
         let (mut pset, inp_txout_sec) = ft.extract_pst();
         let mut rng = thread_rng();
         pset.blind_last(&mut rng, &EC, &inp_txout_sec)
@@ -1290,7 +1265,7 @@ impl LendingSession {
         let fee = calculate_fee(weight, self.fee_rate);
 
         let available_delta =
-            u64::try_from(ft.calculate_fee_delta(&simplex_network)).map_err(|_| {
+            u64::try_from(ft.calculate_fee_delta(&self.network)).map_err(|_| {
                 LendingError::Generic("fee delta is negative, no L-BTC available for fee".into())
             })?;
 
@@ -1302,12 +1277,16 @@ impl LendingSession {
 
         let change = available_delta - fee;
 
-        ft.add_output(PartialOutput::new(Script::default(), fee, policy_asset));
+        ft.add_output(PartialOutput::new(
+            Script::default(),
+            fee,
+            self.policy_asset,
+        ));
         if change != 0 {
             let (change_script, change_pk) = self.get_spk_bk(true)?;
 
             ft.add_output(
-                PartialOutput::new(change_script, change, policy_asset)
+                PartialOutput::new(change_script, change, self.policy_asset)
                     .with_blinding_key(change_pk),
             );
         }
@@ -1371,16 +1350,27 @@ impl LendingSession {
     /// covenant.
     fn reconstruct_repayment_state(
         &self,
-        active_covenant_outpoint: OutPoint,
+        covenant_txid: Txid,
         current_debt: u64,
-        protocol_fee_keeper_asset_id: AssetId,
     ) -> Result<RepaymentState, LendingError> {
-        let simplex_network = to_simplicity_network(self.network);
+        const PENDING_COVENANT_VOUT: u32 = 5;
 
         // Fetch the transaction containing the active covenant
-        let covenant_tx = self.get_transaction(&active_covenant_outpoint.txid)?;
+        let covenant_tx = self.get_transaction(&covenant_txid)?;
 
-        let acceptance_tx = self.find_acceptance_tx(active_covenant_outpoint)?;
+        let (covenant_vout, acceptance_tx) = match covenant_tx.input.first() {
+            Some(input) if input.previous_output.vout == PENDING_COVENANT_VOUT => {
+                (0, covenant_tx.clone())
+            }
+            _ => (
+                1,
+                self.find_acceptance_tx(OutPoint {
+                    txid: covenant_txid,
+                    vout: 1,
+                })?,
+            ),
+        };
+
         let creation_txid = acceptance_tx
             .input
             .first()
@@ -1395,22 +1385,24 @@ impl LendingSession {
         let (factory_auth_tx, factory_tx) = self.extract_auth_and_factory_tx(&creation_tx)?;
         let verified = parse_and_verify_active_offer(
             &covenant_tx,
-            active_covenant_outpoint.vout,
+            covenant_vout,
             current_debt,
             &acceptance_tx,
             &creation_tx,
-            protocol_fee_keeper_asset_id,
-            simplex_network,
+            self.protocol_fee_keeper_asset_id,
+            self.network,
             &factory_auth_tx,
             &factory_tx,
         )?;
 
         let offer = verified.offer;
         let offer_params = *offer.get_parameters();
-        let covenant_txid = active_covenant_outpoint.txid;
 
         let active_covenant_utxo = UTXO {
-            outpoint: active_covenant_outpoint,
+            outpoint: OutPoint {
+                txid: covenant_txid,
+                vout: covenant_vout,
+            },
             txout: verified.covenant_txout,
             secrets: None,
         };
@@ -1480,6 +1472,7 @@ pub struct LendingSessionBuilder {
     descriptor: WolletDescriptor,
     client: Option<AnyClient>,
     fee_rate: f32,
+    protocol_fee_keeper_asset_id: Option<AssetId>,
 }
 
 impl LendingSessionBuilder {
@@ -1491,6 +1484,7 @@ impl LendingSessionBuilder {
             indexer_url: None,
             client: None,
             fee_rate: lwk_common::DEFAULT_FEE_RATE,
+            protocol_fee_keeper_asset_id: None,
         }
     }
 
@@ -1514,6 +1508,14 @@ impl LendingSessionBuilder {
         self
     }
 
+    pub fn set_protocol_fee_keeper_asset_id(
+        mut self,
+        protocol_fee_keeper_asset_id: AssetId,
+    ) -> Self {
+        self.protocol_fee_keeper_asset_id = Some(protocol_fee_keeper_asset_id);
+        self
+    }
+
     /// Build the [`LendingSession`].
     pub fn build(self) -> Result<LendingSession, LendingError> {
         let client = self
@@ -1524,15 +1526,21 @@ impl LendingSessionBuilder {
             .indexer_url
             .ok_or_else(|| LendingError::Config("indexer url is required".into()))?;
 
+        let protocol_fee_keeper_asset_id = self.protocol_fee_keeper_asset_id.ok_or_else(|| {
+            LendingError::Config("protocol fee keeper asset id is required".into())
+        })?;
+
         let wollet = WolletBuilder::new(self.network, self.descriptor)
             .build()
             .map_err(LendingError::Wallet)?;
         Ok(LendingSession {
-            network: self.network,
+            network: to_simplicity_network(self.network),
             wollet,
             indexer_url,
             client,
             fee_rate: self.fee_rate,
+            protocol_fee_keeper_asset_id,
+            policy_asset: *self.network.policy_asset(),
         })
     }
 }
@@ -1587,50 +1595,41 @@ pub struct OfferDetails {
     pub collateral_amount: u64,
     pub loan_expiration_time: u32,
     pub principal_interest_rate: u16,
-    pub protocol_fee_keeper_asset_id: AssetId,
 }
 
 pub struct AcceptOfferDetails {
     pub pending_offer_creation_txid: Txid,
-    pub protocol_fee_keeper_asset_id: AssetId,
 }
 
 pub struct CancelOfferDetails {
     pub creation_txid: Txid,
-    pub protocol_fee_keeper_asset_id: AssetId,
 }
 
 pub struct LiquidateOfferDetails {
-    pub active_covenant_outpoint: OutPoint,
-    pub protocol_fee_keeper_asset_id: AssetId,
+    pub acceptance_txid: Txid,
 }
 
 #[derive(Clone)]
 pub struct RepaymentDetails {
-    pub active_covenant_outpoint: OutPoint,
+    pub covenant_txid: Txid,
     pub current_debt: u64,
-    pub protocol_fee_keeper_asset_id: AssetId,
 }
 
 #[derive(Clone)]
 pub struct PartialRepaymentDetails {
-    pub active_covenant_outpoint: OutPoint,
+    pub covenant_txid: Txid,
     pub current_debt: u64,
     pub amount_to_repay: u64,
-    pub protocol_fee_keeper_asset_id: AssetId,
 }
 
 pub struct ClaimPrincipalDetails {
     pub acceptance_txid: Txid,
-    pub protocol_fee_keeper_asset_id: AssetId,
 }
 
 pub struct ClaimRepaymentDetails {
-    pub lending_creation_txid: Txid,
     pub repayment_txid: Txid,
     /// Debt before the (full) repayment that finalized the lender vault.
     pub last_debt: u64,
-    pub protocol_fee_keeper_asset_id: AssetId,
 }
 
 pub struct BorrowerAccountParams {}

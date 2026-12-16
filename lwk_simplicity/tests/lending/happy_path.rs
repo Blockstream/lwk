@@ -7,7 +7,6 @@ async fn test_borrow_flow() {
 
     let principal = env.principal;
     let collateral = env.collateral;
-    let protocol_fee_keeper_asset_id = env.protocol_fee_keeper_asset_id;
 
     // Prepare borrower for offer creation
     // This would create a 'Factory' simplicity covenant as a standalone asset,
@@ -33,11 +32,6 @@ async fn test_borrow_flow() {
         loan_expiration_time: env.env.elementsd_height() as u32 + 60,
         // 20 % interest rate
         principal_interest_rate: 2_000,
-        // Asset ID of the indexer maintainer, which serves as authentication.
-        // Some percentage of the repaid principal (right now it is 10%) would be locked
-        // in the simplicity covenant, which can be unlocked only with this asset ID.
-        // Without that, the indexer wouldn't see an offer.
-        protocol_fee_keeper_asset_id,
     };
 
     // Create an offer with given details. This would create a borrower NFT, which would be sent
@@ -67,7 +61,6 @@ async fn test_borrow_flow() {
         .lender_session
         .accept_offer(AcceptOfferDetails {
             pending_offer_creation_txid: creation_txid,
-            protocol_fee_keeper_asset_id: PROTOCOL_FEE_KEEPER_ASSET_ID,
         })
         .unwrap();
 
@@ -80,10 +73,7 @@ async fn test_borrow_flow() {
     // Claim principal as the borrower which would send principal to the borrower's address.
     let claim = env
         .borrower_session
-        .claim_principal(ClaimPrincipalDetails {
-            acceptance_txid,
-            protocol_fee_keeper_asset_id,
-        })
+        .claim_principal(ClaimPrincipalDetails { acceptance_txid })
         .unwrap();
 
     env.complete_borrower(claim.into_inner());
@@ -104,18 +94,12 @@ async fn test_borrow_flow() {
     // Fully repay the loan as a borrower.
     // This would send principal to the lender vault, protocol fee keeper vault and return
     // locked collateral to the borrower.
-    let covenant_outpoint = lwk_wollet::elements::OutPoint {
-        txid: acceptance_txid,
-        vout: 0,
-    };
-
     let repay = env
         .borrower_session
         .fully_repay_loan(RepaymentDetails {
-            active_covenant_outpoint: covenant_outpoint,
+            covenant_txid: acceptance_txid,
             // principal 10_000 + 20% interest = 12_000
             current_debt: 12_000,
-            protocol_fee_keeper_asset_id,
         })
         .unwrap();
 
@@ -135,10 +119,8 @@ async fn test_borrow_flow() {
     let claim_repayment = env
         .lender_session
         .lender_final_claim(ClaimRepaymentDetails {
-            lending_creation_txid: creation_txid,
             repayment_txid,
             last_debt: 12000,
-            protocol_fee_keeper_asset_id,
         })
         .unwrap();
 
@@ -153,7 +135,6 @@ async fn test_cancel_offer() {
     let mut env = LendingSessionTest::initialize().await;
     let principal = env.principal;
     let collateral = env.collateral;
-    let protocol_fee_keeper_asset_id = env.protocol_fee_keeper_asset_id;
 
     let prepared = env
         .borrower_session
@@ -172,7 +153,6 @@ async fn test_cancel_offer() {
         collateral_amount: 200_000,
         loan_expiration_time: env.env.elementsd_height() as u32 + 60,
         principal_interest_rate: 2_000,
-        protocol_fee_keeper_asset_id,
     };
 
     let create = env
@@ -186,10 +166,7 @@ async fn test_cancel_offer() {
     // Cancel the pending offer
     let cancel = env
         .borrower_session
-        .cancel_offer(CancelOfferDetails {
-            creation_txid,
-            protocol_fee_keeper_asset_id,
-        })
+        .cancel_offer(CancelOfferDetails { creation_txid })
         .unwrap();
     env.complete_borrower(cancel.into_inner());
 
@@ -212,7 +189,6 @@ async fn test_liquidate_offer() {
 
     let principal = env.principal;
     let collateral = env.collateral;
-    let protocol_fee_keeper_asset_id = env.protocol_fee_keeper_asset_id;
 
     let prepared = env
         .borrower_session
@@ -231,7 +207,6 @@ async fn test_liquidate_offer() {
         collateral_amount: 200_000,
         loan_expiration_time: env.env.elementsd_height() as u32 + 10,
         principal_interest_rate: 2_000,
-        protocol_fee_keeper_asset_id,
     };
 
     let create = env
@@ -249,24 +224,15 @@ async fn test_liquidate_offer() {
         .lender_session
         .accept_offer(AcceptOfferDetails {
             pending_offer_creation_txid: creation_txid,
-            protocol_fee_keeper_asset_id,
         })
         .unwrap();
     let acceptance_txid = env.complete_lender(accept.into_inner());
 
     wait_offer(OfferStatus::Active, Some(item.id.clone()), &indexer_client).await;
 
-    let covenant_outpoint = lwk_wollet::elements::OutPoint {
-        txid: acceptance_txid,
-        vout: 0,
-    };
-
     // liquidate before expiration should fail to broadcast
     env.lender_session
-        .liquidate_offer(LiquidateOfferDetails {
-            active_covenant_outpoint: covenant_outpoint,
-            protocol_fee_keeper_asset_id,
-        })
+        .liquidate_offer(LiquidateOfferDetails { acceptance_txid })
         .err()
         .expect("Liquidation should fail before expiration time");
 
@@ -287,10 +253,7 @@ async fn test_liquidate_offer() {
 
     let liquidate = env
         .lender_session
-        .liquidate_offer(LiquidateOfferDetails {
-            active_covenant_outpoint: covenant_outpoint,
-            protocol_fee_keeper_asset_id,
-        })
+        .liquidate_offer(LiquidateOfferDetails { acceptance_txid })
         .unwrap();
     env.complete_lender(liquidate.into_inner());
 

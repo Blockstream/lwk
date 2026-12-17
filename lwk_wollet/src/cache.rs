@@ -1,5 +1,6 @@
 use crate::descriptor::{Chain, WolletDescriptor};
 use crate::elements::{BlockHash, OutPoint, Script, Transaction, TxOutSecrets, Txid};
+use crate::update::{default_blockheader, Update};
 use crate::{BlindingPublicKey, Error};
 use elements::bitcoin::bip32::ChildNumber;
 use lwk_common::{DynStore, MemoryStore};
@@ -385,27 +386,27 @@ impl Cache {
 
     fn update_unspent_from_snapshot(
         &mut self,
-        unspent: Vec<(OutPoint, Script)>,
+        unspent: &[(OutPoint, Script)],
         txs: &[(Txid, Transaction)],
     ) {
         let unspent = unspent
-            .into_iter()
+            .iter()
             // As in `update_unspent`, an output that cannot be unblinded (e.g. sent to a wallet
             // script with another blinding key) is not a wallet utxo.
             .filter(|(op, _)| self.unblinded.contains_key(op))
             .filter_map(|(op, script)| {
                 self.unspent
-                    .get(&op)
+                    .get(op)
                     .cloned()
                     .or_else(|| {
                         if script.is_empty() {
                             None
                         } else {
-                            Some(script)
+                            Some(script.clone())
                         }
                     })
-                    .or_else(|| self.outpoint_script(&op, txs))
-                    .map(|script| (op, script))
+                    .or_else(|| self.outpoint_script(op, txs))
+                    .map(|script| (*op, script))
             })
             .collect();
         self.unspent = unspent;
@@ -502,26 +503,106 @@ impl Cache {
         Ok(())
     }
 
+    /// Advance the last unused indexes according to `update`.
+    ///
+    /// Must be called after `paths` and the txs have been updated.
+    fn update_last_unused(&mut self, update: &Update) {
+        if update.version >= 4 {
+            self.last_unused_external
+                .fetch_max(update.last_unused.external, Ordering::Relaxed);
+            self.last_unused_internal
+                .fetch_max(update.last_unused.internal, Ordering::Relaxed);
+        } else {
+            let mut last_used_internal = None;
+            let mut last_used_external = None;
+            // Also include deleted txids: a tx that was seen and then deleted (e.g. a phantom tx
+            // applied locally but not confirmed on-chain) should still count as having used its
+            // addresses so those addresses are not reused. This matters for merged updates where
+            // phantom txids are removed from txid_height_new but still appear in txid_height_delete.
+            let txids_for_last_used: Vec<Txid> = update
+                .txid_height_new
+                .iter()
+                .map(|(t, _)| *t)
+                .chain(update.txid_height_delete.iter().copied())
+                .collect();
+            for txid in txids_for_last_used {
+                if let Some(tx) = self.tx_as_fallback(&txid, &update.new_txs.txs) {
+                    for output in tx.output.iter() {
+                        if let Some((ext_int, ChildNumber::Normal { index })) =
+                            self.paths.get(&output.script_pubkey)
+                        {
+                            match ext_int {
+                                Chain::External => match last_used_external {
+                                    None => last_used_external = Some(index),
+                                    Some(last) if index > last => last_used_external = Some(index),
+                                    _ => {}
+                                },
+                                Chain::Internal => match last_used_internal {
+                                    None => last_used_internal = Some(index),
+                                    Some(last) if index > last => last_used_internal = Some(index),
+                                    _ => {}
+                                },
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(last_used_external) = last_used_external {
+                self.last_unused_external
+                    .fetch_max(last_used_external + 1, Ordering::Relaxed);
+            }
+            if let Some(last_used_internal) = last_used_internal {
+                self.last_unused_internal
+                    .fetch_max(last_used_internal + 1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Apply an update, already validated by the caller.
+    ///
+    /// `scripts` are the `update` scripts with the missing blinding public keys filled in.
     pub fn update(
         &mut self,
-        txid_height_new: &[(Txid, Option<u32>)],
-        deleted_txids: &[Txid],
-        txs: &[(Txid, Transaction)],
+        update: &Update,
+        scripts: Vec<(Chain, ChildNumber, Script, Option<BlindingPublicKey>)>,
         utxo_only: bool,
-        unspent: Vec<(OutPoint, Script)>,
-        use_unspent_snapshot: bool,
     ) -> Result<(), Error> {
         // TODO: cleanup this functions
+        let Update {
+            version,
+            wollet_status: _, // checked by the caller
+            new_txs,
+            txid_height_new,
+            txid_height_delete,
+            timestamps,
+            scripts_with_blinding_pubkey: _, // see `scripts`
+            tip,
+            unspent,
+            last_unused: _, // see `update_last_unused`
+        } = update;
+        let txs = &new_txs.txs;
+        // Unlike client delta updates, a persisted v5 update is a snapshot
+        let use_unspent_snapshot = *version >= 5;
+
+        if *tip != default_blockheader() {
+            self.tip = (tip.height, tip.block_hash());
+        }
+        self.extend_unblinded(new_txs.unblinds.iter().copied());
+        for (chain, child, script, blinding_pubkey) in scripts {
+            self.paths.insert(script.clone(), (chain, child));
+            self.scripts
+                .insert((chain, child), (script, blinding_pubkey));
+        }
+
         self.extend_all_txs(txs)?;
         // Txids known before this update, so `update_unspent` can distinguish new
         // txs from txs whose height only changed.
         let known_txids: HashSet<Txid> = self.heights.keys().cloned().collect();
-        self.update_heights(txid_height_new, deleted_txids);
-        // Unlike client delta updates, a persisted v5 update is a snapshot and
-        // must reconstruct txids without transaction payloads, which are already
-        // available in the txs store.
+        self.update_heights(txid_height_new, txid_height_delete);
+        // A snapshot must reconstruct txids without transaction payloads, which are
+        // already available in the txs store.
         if use_unspent_snapshot {
-            self.txids.extend(deleted_txids.iter().copied());
+            self.txids.extend(txid_height_delete);
             self.txids
                 .extend(txid_height_new.iter().map(|(txid, _)| *txid));
         }
@@ -530,8 +611,10 @@ impl Cache {
         if use_unspent_snapshot || utxo_only {
             self.update_unspent_from_snapshot(unspent, txs);
         } else {
-            self.update_unspent(txid_height_new, deleted_txids, txs, &known_txids);
+            self.update_unspent(txid_height_new, txid_height_delete, txs, &known_txids);
         }
+        self.timestamps.extend(timestamps.iter().copied());
+        self.update_last_unused(update);
         Ok(())
     }
 
@@ -553,6 +636,7 @@ impl Cache {
 
 #[cfg(test)]
 mod tests {
+    use crate::update::{default_blockheader, DownloadTxResult, Update};
     use crate::{cache::Cache, WolletDescriptor};
     use elements::{Address, AddressParams, Transaction, Txid};
     use elements_miniscript::ConfidentialDescriptor;
@@ -622,11 +706,26 @@ mod tests {
             output: vec![],
         };
         let txid = tx.txid();
+        let update = |version, txs, txid_height_new, txid_height_delete| Update {
+            version,
+            wollet_status: 0,
+            new_txs: DownloadTxResult {
+                txs,
+                unblinds: vec![],
+            },
+            txid_height_new,
+            txid_height_delete,
+            timestamps: vec![],
+            scripts_with_blinding_pubkey: vec![],
+            tip: default_blockheader(),
+            unspent: vec![],
+            last_unused: Default::default(),
+        };
+        let add = update(4, vec![(txid, tx)], vec![(txid, None)], vec![]);
+        let delete = update(4, vec![], vec![], vec![txid]);
         let mut live = Cache::default();
-        live.update(&[(txid, None)], &[], &[(txid, tx)], false, vec![], false)
-            .unwrap();
-        live.update(&[], &[txid], &[], false, vec![], false)
-            .unwrap();
+        live.update(&add, vec![], false).unwrap();
+        live.update(&delete, vec![], false).unwrap();
 
         assert!(live.all_txids().contains(&txid));
 
@@ -634,9 +733,8 @@ mod tests {
         // `txid_height_delete`. The transaction is still present in the txs store,
         // so restoring the authoritative v5 snapshot must reconstruct its txid.
         let mut restored = Cache::default();
-        restored
-            .update(&[], &[txid], &[], false, vec![], true)
-            .unwrap();
+        let snapshot = update(5, vec![], vec![], vec![txid]);
+        restored.update(&snapshot, vec![], false).unwrap();
 
         assert_eq!(live.all_txids(), restored.all_txids());
     }

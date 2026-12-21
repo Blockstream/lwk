@@ -1,6 +1,6 @@
 [package]
 name = "lwk_anyswap"
-version = "0.21.0"
+version = "0.22.0"
 edition = "2021"
 description = "Liquid Wallet Kit - anyswap integration"
 license = "MIT OR BSD-2-Clause"
@@ -13,7 +13,7 @@ test = false
 anyswap-sdk = { version = "1.2.0", default-features = false, features = ["client"] }
 
 [dev-dependencies]
-lwk_test_util = "0.21.0"
+lwk_test_util = "0.22.0"
 tokio = { version = "1", features = ["rt", "macros"] }
 
 # The CLN RPC client connects through a unix socket, it doesn't build on Windows

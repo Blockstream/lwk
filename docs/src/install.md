@@ -7,9 +7,9 @@ You can use the crates released on [crates.io](https://crates.io)
 
 ```rust,ignore
 [dependencies]
-lwk_wollet = "0.21.0"
-lwk_signer = "0.21.0"
-lwk_common = "0.21.0"
+lwk_wollet = "0.22.0"
+lwk_signer = "0.22.0"
+lwk_common = "0.22.0"
 ```
 
 ## Python

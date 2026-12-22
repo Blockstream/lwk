@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.22.0
+
 * Added the `socks5` field to `ElectrumClientBuilder`, to connect to the Electrum server through a SOCKS5 proxy, e.g. Tor
 
 ## 0.21.0

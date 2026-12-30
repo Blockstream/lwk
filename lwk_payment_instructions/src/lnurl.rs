@@ -79,8 +79,31 @@ pub struct LnUrlPayResponse {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LnUrlInvoiceResponse {
     pub pr: String,
-    pub status: Option<String>,
-    pub reason: Option<String>,
+}
+
+// Both LUD-06 endpoints can return an error without any success fields.
+#[derive(serde::Deserialize)]
+struct LnUrlResponse<T> {
+    status: Option<String>,
+    reason: Option<String>,
+    #[serde(flatten)]
+    data: Option<T>,
+}
+
+pub(crate) async fn decode_lnurl_response<T: serde::de::DeserializeOwned>(
+    resp: reqwest::Response,
+) -> Result<T, Error> {
+    if !resp.status().is_success() {
+        return Err(Error::HttpStatus(resp.status()));
+    }
+
+    let response: LnUrlResponse<T> = resp.json().await?;
+    if response.status.as_deref() == Some("ERROR") {
+        let reason = response.reason.as_deref().unwrap_or("Unknown error");
+        return Err(format!("LNURL error: {reason}").into());
+    }
+
+    response.data.ok_or_else(|| "Invalid LNURL response".into())
 }
 
 #[cfg(test)]

@@ -24,7 +24,7 @@ pub use bip321::Bip321;
 pub use error::Error;
 pub use lnurl::{LnUrlIdentifier, LnUrlPayResponse};
 
-use crate::lnurl::LnUrlInvoiceResponse;
+use crate::lnurl::{decode_lnurl_response, LnUrlInvoiceResponse};
 
 #[allow(dead_code)]
 #[non_exhaustive]
@@ -163,11 +163,7 @@ impl Payment {
         let client = reqwest::Client::new();
         let resp = client.get(url_str).send().await?;
 
-        if !resp.status().is_success() {
-            return Err(Error::HttpStatus(resp.status()));
-        }
-
-        let info: LnUrlPayResponse = resp.json().await?;
+        let info: LnUrlPayResponse = decode_lnurl_response(resp).await?;
 
         if info.tag != "payRequest" {
             return Err(format!("Unsupported LNURL tag: {}", info.tag).into());
@@ -197,21 +193,7 @@ impl Payment {
         let client = reqwest::Client::new();
         let resp = client.get(url).send().await?;
 
-        if !resp.status().is_success() {
-            return Err(Error::HttpStatus(resp.status()));
-        }
-
-        let res: LnUrlInvoiceResponse = resp.json().await?;
-
-        if let Some(status) = res.status {
-            if status == "ERROR" {
-                return Err(format!(
-                    "LNURL error: {}",
-                    res.reason.unwrap_or_else(|| "Unknown error".to_string())
-                )
-                .into());
-            }
-        }
+        let res: LnUrlInvoiceResponse = decode_lnurl_response(resp).await?;
 
         let invoice = Bolt11Invoice::from_str(&res.pr).map_err(|e| e.to_string())?;
         validate_lnurl_invoice_amount(&invoice, amount_msat)?;
@@ -530,6 +512,14 @@ mod tests {
         metadata: &str,
         amount_sats: u64,
     ) -> Result<Payment, Error> {
+        fetch_lnurl_callback(format!(r#"{{"pr":"{invoice}"}}"#), metadata, amount_sats).await
+    }
+
+    async fn fetch_lnurl_callback(
+        body: String,
+        metadata: &str,
+        amount_sats: u64,
+    ) -> Result<Payment, Error> {
         let mut server = mockito::Server::new_async().await;
         let callback_path = "/callback";
         let _mock = server
@@ -540,7 +530,7 @@ mod tests {
             ))
             .with_status(200)
             .with_header("content-type", "application/json")
-            .with_body(format!(r#"{{"pr":"{invoice}"}}"#))
+            .with_body(body)
             .create_async()
             .await;
         let info = LnUrlPayResponse {
@@ -1047,7 +1037,7 @@ mod tests {
             .with_status(200)
             .with_header("content-type", "application/json")
             .with_body(format!(
-                r#"{{"tag":"payRequest","callback":"{}{}","minSendable":1000,"maxSendable":1000000,"metadata":"{}"}}"#,
+                r#"{{"status":200,"tag":"payRequest","callback":"{}{}","minSendable":1000,"maxSendable":1000000,"metadata":"{}"}}"#,
                 server.url(),
                 callback_path,
                 metadata.replace("\"", "\\\"")
@@ -1065,7 +1055,7 @@ mod tests {
             ))
             .with_status(200)
             .with_header("content-type", "application/json")
-            .with_body(format!(r#"{{"pr":"{invoice}"}}"#))
+            .with_body(format!(r#"{{"status":"OK","pr":"{invoice}","routes":[]}}"#))
             .create_async()
             .await;
 
@@ -1232,6 +1222,36 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(payment.lightning_invoice().unwrap(), &invoice);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_resolve_lnurl_info_error_reason() {
+        let mut server = mockito::Server::new_async().await;
+        let _mock = server
+            .mock("GET", "/pay")
+            .with_body(r#"{"status":"ERROR","reason":"Unknown recipient"}"#)
+            .create_async()
+            .await;
+        let payment = Payment::LnUrlCat(LnUrlIdentifier::LnUrl(LnUrl::from_url(format!(
+            "{}/pay",
+            server.url()
+        ))));
+
+        let err = payment.resolve_lnurl_info().await.unwrap_err();
+        assert!(err.to_string().contains("Unknown recipient"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn test_fetch_lnurl_invoice_error_reason() {
+        let invoice = lnurl_test_invoice(Some(5_000), TestInvoiceDescription::Hash("[]"));
+        for body in [
+            r#"{"status":"ERROR","reason":"Daily limit reached","pr":null,"routes":[]}"#
+                .to_string(),
+            format!(r#"{{"status":"ERROR","reason":"Daily limit reached","pr":"{invoice}"}}"#),
+        ] {
+            let err = fetch_lnurl_callback(body, "[]", 5).await.unwrap_err();
+            assert!(err.to_string().contains("Daily limit reached"), "{err}");
         }
     }
 

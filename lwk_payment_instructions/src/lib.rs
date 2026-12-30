@@ -1037,7 +1037,7 @@ mod tests {
             .with_status(200)
             .with_header("content-type", "application/json")
             .with_body(format!(
-                r#"{{"tag":"payRequest","callback":"{}{}","minSendable":1000,"maxSendable":1000000,"metadata":"{}"}}"#,
+                r#"{{"status":200,"tag":"payRequest","callback":"{}{}","minSendable":1000,"maxSendable":1000000,"metadata":"{}"}}"#,
                 server.url(),
                 callback_path,
                 metadata.replace("\"", "\\\"")
@@ -1055,7 +1055,7 @@ mod tests {
             ))
             .with_status(200)
             .with_header("content-type", "application/json")
-            .with_body(format!(r#"{{"pr":"{invoice}"}}"#))
+            .with_body(format!(r#"{{"status":"OK","pr":"{invoice}","routes":[]}}"#))
             .create_async()
             .await;
 
@@ -1244,11 +1244,15 @@ mod tests {
 
     #[tokio::test]
     async fn test_fetch_lnurl_invoice_error_reason() {
-        let body = r#"{"status":"ERROR","reason":"Daily limit reached"}"#;
-        let err = fetch_lnurl_callback(body.into(), "[]", 5)
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("Daily limit reached"), "{err}");
+        let invoice = lnurl_test_invoice(Some(5_000), TestInvoiceDescription::Hash("[]"));
+        for body in [
+            r#"{"status":"ERROR","reason":"Daily limit reached","pr":null,"routes":[]}"#
+                .to_string(),
+            format!(r#"{{"status":"ERROR","reason":"Daily limit reached","pr":"{invoice}"}}"#),
+        ] {
+            let err = fetch_lnurl_callback(body, "[]", 5).await.unwrap_err();
+            assert!(err.to_string().contains("Daily limit reached"), "{err}");
+        }
     }
 
     #[tokio::test]

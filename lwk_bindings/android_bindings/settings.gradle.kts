@@ -14,4 +14,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "lwk_bindings"
-include(":lib")
+include(":lib", ":app")

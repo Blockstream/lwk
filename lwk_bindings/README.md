@@ -108,6 +108,24 @@ Build the Kotlin Multiplatform bindings (Android, iOS, iOS Simulator and JVM) an
 just kotlin-multiplatform
 ```
 
+### Android wallet sample
+
+The `android_bindings` Gradle project includes a minimal Android wallet app
+with Liquid Mainnet wallet creation/recovery, a receive address, balance
+sync, transaction history, and LBTC sending with an on-device review and
+confirmation step. After building the bindings above, build and install the
+app with:
+
+```shell
+cd lwk_bindings/android_bindings
+./gradlew :app:installDebug
+```
+
+The sample encrypts the recovery phrase with Android Keystore and disables
+Android backup. It is an example, not an audited production wallet: it does
+not support sending issued assets, biometric authorization, or an independent
+security review. Mainnet funds are real.
+
 The JVM artifact bundles the native library for macOS, Linux and Windows, each on x86_64 and arm64.
 They are built on macOS: the Linux libraries are cross compiled with [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild),
 which requires zig, and the Windows libraries with [cargo-xwin](https://github.com/rust-cross/cargo-xwin):

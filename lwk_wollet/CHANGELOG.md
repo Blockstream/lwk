@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* Added `Wollet::blind_last()`, to complete the blinding of a PSET received from a counterparty.
+
 ## 0.22.0
 
 * `Wollet` default `merge_threshold` is now `Some(1)` (was `None`): now by default `Wollet`'s `Update`s are merged into a single one. To support this, `WolletBuilder`'s default (unconfigured) updates store changed from `FakeStore` to `MemoryStore`.

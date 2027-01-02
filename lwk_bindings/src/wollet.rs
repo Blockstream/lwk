@@ -250,6 +250,18 @@ impl Wollet {
         Ok(Arc::new(pset.into()))
     }
 
+    /// Blind a PSET as its last blinder, returning a new PSET
+    ///
+    /// Use it to complete a PSET received from a counterparty, which may already hold outputs
+    /// blinded by others. The wallet blinds the outputs whose blinder index is one of its own
+    /// inputs, with the secrets it holds for them.
+    pub fn blind_last(&self, pset: &Pset) -> Result<Arc<Pset>, LwkError> {
+        let mut pset = pset.inner();
+        let wollet = self.inner.lock()?;
+        wollet.blind_last(&mut pset)?;
+        Ok(Arc::new(pset.into()))
+    }
+
     /// Whether the wallet is segwit
     pub fn is_segwit(&self) -> Result<bool, LwkError> {
         Ok(self.inner.lock()?.is_segwit())

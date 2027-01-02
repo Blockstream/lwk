@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* Added `Wollet::blindLast()`, to complete the blinding of a PSET received from a counterparty.
+
 ## 0.21.0
 
 * Added `Amp2::isRegistered()`.

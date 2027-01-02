@@ -201,6 +201,18 @@ impl Wollet {
         Ok(pset.into())
     }
 
+    /// Blind and consume the given PSET as its last blinder, returning the blinded one
+    ///
+    /// Use it to complete a PSET received from a counterparty, which may already hold outputs
+    /// blinded by others. The wallet blinds the outputs whose blinder index is one of its own
+    /// inputs, with the secrets it holds for them.
+    #[wasm_bindgen(js_name = blindLast)]
+    pub fn blind_last(&self, pset: Pset) -> Result<Pset, Error> {
+        let mut pset: PartiallySignedTransaction = pset.into();
+        self.inner.blind_last(&mut pset)?;
+        Ok(pset.into())
+    }
+
     /// Get the PSET details with respect to the wallet
     #[wasm_bindgen(js_name = psetDetails)]
     pub fn pset_details(&self, pset: &Pset) -> Result<PsetDetails, Error> {

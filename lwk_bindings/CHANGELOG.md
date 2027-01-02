@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* Added `Wollet::blind_last()`, to complete the blinding of a PSET received from a counterparty.
+
 ## 0.22.0
 
 * Added the `socks5` field to `ElectrumClientBuilder`, to connect to the Electrum server through a SOCKS5 proxy, e.g. Tor
